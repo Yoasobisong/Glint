@@ -1,7 +1,7 @@
 use crate::physics::{ClickRipple, Spring1D, WaveDissolveState, quartic_ease_out};
 use crate::theme::ThemeKind;
 
-/// The 7 Glint modules:
+/// The 7 Glint modules matching user spec:
 /// 6 enabled by default (Controls, Monitor, Hub, Usage, Agents, Assistant)
 /// + 1 retained & disabled by default (Music).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -55,27 +55,16 @@ impl PageKind {
         }
     }
 
-    pub fn subtitle(self) -> &'static str {
-        match self {
-            PageKind::Controls => "快捷开关 · 音量亮度滑块 · 外设电量圆环（M2 接入）",
-            PageKind::Monitor => "四层响应式硬件总览 · 点击详情 · 双列进程表（M3 接入）",
-            PageKind::Hub => "剪贴板历史 · 文件暂存拖放 · LocalSend 局域网传（M4 接入）",
-            PageKind::Usage => "Claude / Codex / Cursor / Antigravity 配额与账单（M3 接入）",
-            PageKind::Agents => "独立水滴玻璃球 · 多 Agent 实时状态监听（M2 接入）",
-            PageKind::Assistant => "全新小助手占位 · 不照搬旧版 · 预留快捷键流与语音接口",
-            PageKind::Music => "SMTC 播放控制与专辑封面（默认关闭，可在设置开启）",
-        }
-    }
-
+    /// Faithful BrimDeck expanded dimensions per page (760 DIP wide panels).
     pub fn expanded_size_dip(self) -> (f32, f32) {
         match self {
-            PageKind::Controls => (528.0, 256.0),
-            PageKind::Monitor => (680.0, 344.0),
-            PageKind::Hub => (620.0, 316.0),
-            PageKind::Usage => (610.0, 304.0),
-            PageKind::Agents => (520.0, 252.0),
-            PageKind::Assistant => (464.0, 232.0),
-            PageKind::Music => (496.0, 212.0),
+            PageKind::Controls => (760.0, 276.0),
+            PageKind::Monitor => (760.0, 344.0),
+            PageKind::Hub => (760.0, 316.0),
+            PageKind::Usage => (760.0, 296.0),
+            PageKind::Agents => (680.0, 272.0),
+            PageKind::Assistant => (520.0, 224.0),
+            PageKind::Music => (560.0, 214.0),
         }
     }
 }
@@ -84,15 +73,16 @@ impl PageKind {
 pub struct IslandMetrics {
     pub width_dip: f32,
     pub height_dip: f32,
-    pub radius_dip: f32,
+    pub radius_top_dip: f32,
+    pub radius_bottom_dip: f32,
+    /// Smooth 0..1 tall factor matching BrimDeck's `GlassPaint.TallFactor(height)`.
+    pub tall_factor: f32,
 }
 
-/// Active directional cross-fade + slide transition between two pages.
 #[derive(Debug, Clone, Copy)]
 pub struct PageTransition {
     pub from: PageKind,
     pub to: PageKind,
-    /// `+1.0` when moving right (next page), `-1.0` when moving left.
     pub direction: f32,
     pub elapsed_sec: f32,
     pub duration_sec: f32,
@@ -109,44 +99,42 @@ pub struct IslandState {
     pub expanded: bool,
     pub hovered: bool,
     pub music_page_enabled: bool,
+    pub notch_mode: bool,
     pub current_page: PageKind,
     pub transition: Option<PageTransition>,
 
-    // Unified smooth reshape geometry (in DIP)
     width_spring: Spring1D,
     height_spring: Spring1D,
     radius_spring: Spring1D,
     expand_progress: f32,
 
-    // Header active tab capsule glide (in visible tab index coordinates)
     capsule_from: f32,
     capsule_to: f32,
     capsule_elapsed: f32,
     capsule_duration: f32,
 
-    // Click-only liquid water ripples (NEVER triggered on page switches!)
+    /// Click-ONLY water ripples (NEVER triggered on page switches!)
     pub ripples: Vec<ClickRipple>,
-
-    // Collapsed-only audio wave + smooth ~180ms dissolve on expand
+    /// Collapsed-only LocalSend-style audio plasma wave + smooth ~180ms dissolve on expand
     pub wave: WaveDissolveState,
 
-    // Drag / suppression blend factor: 1.0 = full GPU refraction, 0.0 = fallback frosted glass
     pub refraction_mix: f32,
     pub drag_suspended: bool,
     pub expanded_refraction: bool,
 
-    // Demo/live audio activity toggle (replaced by real WASAPI levels in M2)
+    pub audio_active: bool,
+    pub audio_levels: [f32; 6],
     pub demo_audio_active: bool,
     demo_clock_sec: f32,
 }
 
 impl IslandState {
-    pub const COLLAPSED_WIDTH: f32 = 228.0;
-    pub const COLLAPSED_HEIGHT: f32 = 36.0;
-    pub const COLLAPSED_RADIUS: f32 = 18.0;
-    pub const EXPANDED_RADIUS: f32 = 26.0;
-    pub const MAX_CANVAS_WIDTH: f32 = 720.0;
-    pub const MAX_CANVAS_HEIGHT: f32 = 388.0;
+    pub const COLLAPSED_WIDTH: f32 = 238.0;
+    pub const COLLAPSED_HEIGHT: f32 = 34.0;
+    pub const COLLAPSED_RADIUS: f32 = 17.0;
+    pub const EXPANDED_RADIUS: f32 = 22.0;
+    pub const MAX_CANVAS_WIDTH: f32 = 816.0;
+    pub const MAX_CANVAS_HEIGHT: f32 = 396.0;
 
     pub fn new(theme: ThemeKind, expanded_refraction: bool, music_page_enabled: bool) -> Self {
         Self {
@@ -154,11 +142,12 @@ impl IslandState {
             expanded: false,
             hovered: false,
             music_page_enabled,
+            notch_mode: false,
             current_page: PageKind::Controls,
             transition: None,
-            width_spring: Spring1D::new(Self::COLLAPSED_WIDTH, 390.0, 34.0),
-            height_spring: Spring1D::new(Self::COLLAPSED_HEIGHT, 390.0, 34.0),
-            radius_spring: Spring1D::new(Self::COLLAPSED_RADIUS, 390.0, 34.0),
+            width_spring: Spring1D::new(Self::COLLAPSED_WIDTH, 420.0, 36.0),
+            height_spring: Spring1D::new(Self::COLLAPSED_HEIGHT, 420.0, 36.0),
+            radius_spring: Spring1D::new(Self::COLLAPSED_RADIUS, 420.0, 36.0),
             expand_progress: 0.0,
             capsule_from: 0.0,
             capsule_to: 0.0,
@@ -169,6 +158,8 @@ impl IslandState {
             refraction_mix: if theme.is_glass() { 1.0 } else { 0.0 },
             drag_suspended: false,
             expanded_refraction,
+            audio_active: false,
+            audio_levels: [0.0; 6],
             demo_audio_active: false,
             demo_clock_sec: 0.0,
         }
@@ -201,13 +192,18 @@ impl IslandState {
     }
 
     pub fn metrics(&self) -> IslandMetrics {
+        let w = self.width_spring.value.max(120.0);
+        let h = self.height_spring.value.max(30.0);
+        let r_bot = self.radius_spring.value.clamp(12.0, h * 0.5);
+        let r_top = if self.notch_mode { 0.0 } else { r_bot };
+        let t = ((h - 92.0) / 168.0).clamp(0.0, 1.0);
+        let tall = t * t * (3.0 - 2.0 * t);
         IslandMetrics {
-            width_dip: self.width_spring.value.max(120.0),
-            height_dip: self.height_spring.value.max(30.0),
-            radius_dip: self
-                .radius_spring
-                .value
-                .clamp(12.0, self.height_spring.value * 0.5),
+            width_dip: w,
+            height_dip: h,
+            radius_top_dip: r_top,
+            radius_bottom_dip: r_bot,
+            tall_factor: tall,
         }
     }
 
@@ -281,10 +277,22 @@ impl IslandState {
 
     /// Explicit click ripple ONLY (never called by `switch_page`).
     pub fn trigger_click_ripple(&mut self, u: f32, v: f32) {
-        if self.ripples.len() >= 3 {
+        if self.ripples.len() >= 2 {
             self.ripples.remove(0);
         }
         self.ripples.push(ClickRipple::new(u, v));
+    }
+
+    /// Converts up to 2 live click ripples to BrimDeck `WaterRipple.hlsl` `(u, v, front, amp)`.
+    pub fn ripple_uniforms(&self) -> [[f32; 4]; 2] {
+        let mut out = [[0.0_f32; 4]; 2];
+        for (idx, r) in self.ripples.iter().take(2).enumerate() {
+            let p = r.progress();
+            let front = p.powf(0.78) * 1.15;
+            let amp = (1.0 - p).powf(1.55) * (p * 14.0).min(1.0) * r.strength;
+            out[idx] = [r.origin_u, r.origin_v, front, amp];
+        }
+        out
     }
 
     pub fn cycle_theme(&mut self) -> ThemeKind {
@@ -294,6 +302,11 @@ impl IslandState {
 
     pub fn set_drag_suspended(&mut self, suspended: bool) {
         self.drag_suspended = suspended;
+    }
+
+    pub fn set_live_audio(&mut self, active: bool, levels: [f32; 6]) {
+        self.audio_active = active;
+        self.audio_levels = levels;
     }
 
     pub fn wants_live_refraction(&self) -> bool {
@@ -309,7 +322,7 @@ impl IslandState {
             self.height_spring.set_target(h);
             self.radius_spring.set_target(Self::EXPANDED_RADIUS);
         } else {
-            let hover_boost = if self.hovered { 14.0 } else { 0.0 };
+            let hover_boost = if self.hovered { 12.0 } else { 0.0 };
             self.width_spring
                 .set_target(Self::COLLAPSED_WIDTH + hover_boost);
             self.height_spring
@@ -318,8 +331,6 @@ impl IslandState {
         }
     }
 
-    /// Advances all animations by `dt_sec`. Returns `true` if another frame is needed,
-    /// or `false` when completely idle (enabling 0 FPS / 0.0% CPU sleep).
     pub fn tick(&mut self, dt_sec: f32) -> bool {
         let dt = dt_sec.clamp(0.0, 0.05);
         let mut active = false;
@@ -330,7 +341,7 @@ impl IslandState {
 
         let exp_target = if self.expanded { 1.0 } else { 0.0 };
         if (self.expand_progress - exp_target).abs() > 0.002 {
-            let speed = if self.expanded { 9.0 } else { 11.0 };
+            let speed = if self.expanded { 9.5 } else { 11.5 };
             self.expand_progress += (exp_target - self.expand_progress) * (dt * speed).min(1.0);
             if (self.expand_progress - exp_target).abs() <= 0.002 {
                 self.expand_progress = exp_target;
@@ -377,8 +388,9 @@ impl IslandState {
             }
         }
 
-        let mut levels = [0.0_f32; 6];
-        if self.demo_audio_active {
+        let mut levels = self.audio_levels;
+        let sound_on = self.audio_active || self.demo_audio_active;
+        if !self.audio_active && self.demo_audio_active {
             self.demo_clock_sec += dt;
             for (i, slot) in levels.iter_mut().enumerate() {
                 let f = self.demo_clock_sec * (2.6 + i as f32 * 0.7) + i as f32 * 1.1;
@@ -386,9 +398,7 @@ impl IslandState {
                     .clamp(0.08, 0.96);
             }
         }
-        active |= self
-            .wave
-            .step(dt, self.expanded, self.demo_audio_active, &levels);
+        active |= self.wave.step(dt, self.expanded, sound_on, &levels);
 
         active
     }

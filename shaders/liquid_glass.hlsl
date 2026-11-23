@@ -1,18 +1,18 @@
-// Glint Liquid Glass Pixel & Vertex Shader (D3D11 SM 5.0)
-// Premultiplied alpha output for DirectComposition (DXGI_ALPHA_MODE_PREMULTIPLIED).
+// Glint Optical Liquid Glass + Physical 2-Wave Capillary Ripple Shader (D3D11 SM 5.0)
+// Faithfully ports BrimDeck's LiquidRefraction.hlsl + WaterRipple.hlsl + GlassPaint.cs
+// onto zero-CPU-copy GPU-to-GPU DXGI Desktop Duplication + DirectComposition.
 
 cbuffer GlassUniforms : register(b0)
 {
-    float4 u_canvas;        // (canvas_w_px, canvas_h_px, dpi_scale, time_sec)
+    float4 u_canvas;        // (canvas_w_px, canvas_h_px, dpi_scale, tall_factor 0..1)
     float4 u_rect;          // (left_px, top_px, width_px, height_px)
-    float4 u_params;        // (radius_px, refraction_mix, has_backdrop, is_glass)
-    float4 u_surface_top;   // RGBA
-    float4 u_surface_bot;   // RGBA
-    float4 u_rim_top;       // RGBA
-    float4 u_rim_bot;       // RGBA
-    float4 u_ripple0;       // (origin_u, origin_v, progress, strength)
-    float4 u_ripple1;
-    float4 u_ripple2;
+    float4 u_radii;         // (r_top_px, r_bot_px, refraction_mix, has_backdrop)
+    float4 u_flags;         // (is_glass, is_light, shadow_opacity, time_sec)
+    float4 u_surface_top;   // RGBA tint
+    float4 u_surface_bot;   // RGBA tint
+    float4 u_rim_color;     // Solid/light rim RGBA
+    float4 u_ripple0;       // (origin_u, origin_v, front, amp)
+    float4 u_ripple1;       // (origin_u, origin_v, front, amp)
 };
 
 Texture2D u_backdrop : register(t0);
@@ -24,7 +24,7 @@ struct VSOut
     float2 uv  : TEXCOORD0;
 };
 
-// Full-screen triangle (3 vertices, CLOCKWISE in D3D11 NDC, zero vertex buffer)
+// Clockwise full-screen triangle in D3D11 NDC (zero vertex buffer)
 VSOut VSMain(uint vid : SV_VertexID)
 {
     VSOut o;
@@ -34,156 +34,191 @@ VSOut VSMain(uint vid : SV_VertexID)
     return o;
 }
 
-float sdRoundRect(float2 p, float2 half_size, float r)
+// BrimDeck exact Smoke(y, tall) curve:
+// - Compact (tall=0): 0.96 velvety obsidian -> 0.16 crystal-clear transparent glass at bottom
+// - Expanded (tall=1): 0.95 obsidian top 40% -> 0.08 crystal-clear transparent glass at bottom
+float brimdeckSmoke(float y, float tall)
 {
-    float2 q = abs(p) - (half_size - float2(r, r));
-    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
-}
-
-float2 sdRoundRectGrad(float2 p, float2 half_size, float r)
-{
-    const float eps = 1.0;
-    float dx = sdRoundRect(p + float2(eps, 0.0), half_size, r) - sdRoundRect(p - float2(eps, 0.0), half_size, r);
-    float dy = sdRoundRect(p + float2(0.0, eps), half_size, r) - sdRoundRect(p - float2(0.0, eps), half_size, r);
-    float2 g = float2(dx, dy);
-    float len = max(length(g), 1e-4);
-    return g / len;
-}
-
-void evalRipple(float4 rip, float2 local_uv, float aspect, inout float2 disp, inout float sheen)
-{
-    if (rip.w <= 0.001 || rip.z <= 0.0 || rip.z >= 1.0)
-        return;
-
-    float prog = rip.z;
-    float2 d = (local_uv - rip.xy) * float2(aspect, 1.0);
-    float dist = length(d);
-    float radius = prog * max(aspect, 1.0) * 1.15;
-    float ring = dist - radius;
-    float env = exp(-ring * ring * 68.0) * (1.0 - prog) * (1.0 - prog) * rip.w;
-    float wave = sin(ring * 42.0) * env;
-    float2 dir = (dist > 1e-4) ? (d / dist) : float2(0.0, 0.0);
-    disp += dir * wave * 0.012;
-    sheen += max(0.0, env * (0.65 + 0.35 * cos(ring * 32.0)));
-}
-
-float3 sampleFrostedBackdrop(float2 uv, float2 texel, float blur_px)
-{
-    float2 o = texel * blur_px;
-    float3 c = u_backdrop.SampleLevel(u_sampler, uv, 0).rgb * 0.32;
-    c += u_backdrop.SampleLevel(u_sampler, uv + float2( o.x,  o.y), 0).rgb * 0.17;
-    c += u_backdrop.SampleLevel(u_sampler, uv + float2(-o.x,  o.y), 0).rgb * 0.17;
-    c += u_backdrop.SampleLevel(u_sampler, uv + float2( o.x, -o.y), 0).rgb * 0.17;
-    c += u_backdrop.SampleLevel(u_sampler, uv + float2(-o.x, -o.y), 0).rgb * 0.17;
-    return c;
+    float yy = saturate(y);
+    float topA = 0.96 - 0.01 * tall;
+    float startY = 0.22 + 0.18 * tall;
+    float footA = 0.16 - 0.08 * tall;
+    float feather = pow(saturate((yy - startY) / max(1.0 - startY, 0.01)), 1.65 - 0.05 * tall);
+    return topA + (footA - topA) * feather;
 }
 
 float4 PSMain(VSOut i) : SV_Target
 {
-    float2 canvas = u_canvas.xy;
+    float2 canvas = max(u_canvas.xy, float2(1.0, 1.0));
     float scale = max(u_canvas.z, 1.0);
+    float tall = saturate(u_canvas.w);
     float2 px = i.uv * canvas;
 
     float2 rect_pos = u_rect.xy;
     float2 rect_size = max(u_rect.zw, float2(2.0, 2.0));
-    float2 center = rect_pos + rect_size * 0.5;
     float2 half_size = rect_size * 0.5;
-    float radius = clamp(u_params.x, 1.0, min(half_size.x, half_size.y));
+    float2 p_local = px - rect_pos;
+    float2 q = p_local - half_size;
 
-    float2 p = px - center;
-    float sdf = sdRoundRect(p, half_size, radius);
+    // Asymmetric top/bottom corner radius (supports both floating capsule & top-edge notch)
+    float rad = (q.y > 0.0) ? u_radii.y : u_radii.x;
+    rad = clamp(rad, 0.0, min(half_size.x, half_size.y));
 
-    // Subtle soft ambient drop shadow outside the glass shell
-    if (sdf > 0.75)
+    float2 d = abs(q) - (half_size - rad);
+    float2 posD = max(d, 0.0);
+    float outLen = length(posD);
+    float sd = min(max(d.x, d.y), 0.0) + outLen - rad;
+
+    // Soft ambient drop shadow outside the shell (matches BrimDeck shadowBlur=20, shadowDepth=5)
+    if (sd > 0.85)
     {
-        float shadow_dist = max(0.0, sdf - 0.5);
-        float y_bias = saturate((p.y + half_size.y) / rect_size.y);
-        float shadow_a = exp(-shadow_dist / (9.0 * scale)) * (0.16 + 0.12 * y_bias);
+        if (u_flags.z <= 0.001)
+            discard;
+        float2 qs = q - float2(0.0, 4.0 * scale);
+        float rads = (qs.y > 0.0) ? u_radii.y : u_radii.x;
+        rads = clamp(rads, 0.0, min(half_size.x, half_size.y));
+        float2 ds = abs(qs) - (half_size - rads);
+        float sds = min(max(ds.x, ds.y), 0.0) + length(max(ds, 0.0)) - rads;
+        float shadow_a = exp(-max(0.0, sds) / (11.0 * scale)) * u_flags.z;
         if (shadow_a < 0.002)
             discard;
         return float4(0.0, 0.0, 0.0, shadow_a);
     }
 
-    float coverage = saturate(0.5 - sdf);
+    float coverage = saturate((0.75 - sd) * 0.85);
     if (coverage <= 0.001)
         discard;
 
-    float2 local_uv = saturate((px - rect_pos) / rect_size);
-    float aspect = rect_size.x / max(rect_size.y, 1.0);
+    float2 local_uv = saturate(p_local / rect_size);
     float ny = local_uv.y;
+    float aspect = rect_size.x / max(rect_size.y, 1.0);
 
-    // Click-only liquid water ripples (never active during page switch)
-    float2 ripple_disp = float2(0.0, 0.0);
-    float ripple_sheen = 0.0;
-    evalRipple(u_ripple0, local_uv, aspect, ripple_disp, ripple_sheen);
-    evalRipple(u_ripple1, local_uv, aspect, ripple_disp, ripple_sheen);
-    evalRipple(u_ripple2, local_uv, aspect, ripple_disp, ripple_sheen);
+    // Physical 2-wave Mexican-hat capillary water ripple (click-ONLY!)
+    float2 rip_vec = float2(0.0, 0.0);
+    float rip_sum = 0.0;
+    {
+        if (u_ripple0.w > 0.001)
+        {
+            float2 d1 = (local_uv - u_ripple0.xy) * float2(aspect, 1.0);
+            float r1Sq = dot(d1, d1) + 0.0004;
+            float invR1 = rsqrt(r1Sq);
+            float w1 = (r1Sq * invR1 - u_ripple0.z) * 13.0;
+            float w1Sq = w1 * w1;
+            float a1 = saturate(1.0 - w1Sq * 0.24);
+            float s1 = (1.0 - w1Sq) * (a1 * a1) * u_ripple0.w;
+            rip_vec += d1 * (invR1 * s1);
+            rip_sum += s1;
+        }
+        if (u_ripple1.w > 0.001)
+        {
+            float2 d2 = (local_uv - u_ripple1.xy) * float2(aspect, 1.0);
+            float r2Sq = dot(d2, d2) + 0.0004;
+            float invR2 = rsqrt(r2Sq);
+            float w2 = (r2Sq * invR2 - u_ripple1.z) * 13.0;
+            float w2Sq = w2 * w2;
+            float a2 = saturate(1.0 - w2Sq * 0.24);
+            float s2 = (1.0 - w2Sq) * (a2 * a2) * u_ripple1.w;
+            rip_vec += d2 * (invR2 * s2);
+            rip_sum += s2;
+        }
+    }
 
-    // Continuous smooth vertical glass/surface tint (monotone smoked top -> crystal bottom)
-    float tint_t = smoothstep(0.0, 1.0, ny);
-    float4 surf = lerp(u_surface_top, u_surface_bot, tint_t);
+    float is_glass = u_flags.x;
+    float refraction_mix = saturate(u_radii.z);
+    float has_backdrop = u_radii.w;
 
-    float refraction_mix = saturate(u_params.y);
-    float has_backdrop = u_params.z;
-    float is_glass = u_params.w;
-
-    float3 out_rgb = surf.rgb;
-    float out_a = surf.a;
+    float3 out_rgb;
+    float out_a;
 
     if (is_glass > 0.5)
     {
-        float edge_depth = max(0.0, -sdf);
-        float bevel_w = min(22.0 * scale, min(half_size.x, half_size.y) * 0.65);
-        float bevel = 1.0 - saturate(edge_depth / max(bevel_w, 1.0));
-        float bevel_curve = bevel * bevel * (3.0 - 2.0 * bevel);
-        float2 grad = sdRoundRectGrad(p, half_size, radius);
-        float2 texel = 1.0 / max(canvas, float2(1.0, 1.0));
+        // Exact analytic outward normal (handles capsule, notch, expanded panel)
+        float2 edgeN = (d.x > d.y) ? float2(1.0, 0.0) : float2(0.0, 1.0);
+        float2 rawN = (outLen > 0.001) ? posD : edgeN;
+        float2 sgn = step(0.0, q) * 2.0 - 1.0;
+        float2 n2 = normalize(rawN) * sgn;
+
+        // BrimDeck 3D convex bevel + Snell bending magnitude
+        float bevelW = min(lerp(18.0, 34.0, tall) * scale, min(half_size.x, half_size.y) * 0.82);
+        float t = saturate(1.0 + sd / max(bevelW, 1.0));
+        float t2 = t * t;
+        float refractGain = lerp(9.0, 14.5, tall) * scale * refraction_mix;
+        float bendMag = t2 * (0.45 + 1.85 * t2) * refractGain;
+        float magStrength = lerp(0.035, 0.022, tall) * refraction_mix;
+
+        float smokeA = brimdeckSmoke(ny, tall);
+        float3 tintRgb = u_surface_top.rgb; // #030508 deep obsidian
 
         if (has_backdrop > 0.5 && refraction_mix > 0.005)
         {
-            // Real Snell-inspired rim lens bending + subtle RGB chromatic dispersion
-            float bend_px = bevel_curve * (11.5 * scale) * refraction_mix;
-            float2 base_uv = i.uv - grad * bend_px * texel + ripple_disp * refraction_mix;
-            float2 disp_shift = grad * (bevel_curve * 2.1 * scale) * texel * refraction_mix;
+            float2 invCanvas = 1.0 / canvas;
+            float2 ripOffset = (rip_vec * (0.018 * scale)) / float2(aspect, 1.0);
+            float2 uvG = (px - q * magStrength - n2 * bendMag) * invCanvas + ripOffset;
+            float2 dispUv = (-n2 * (bendMag * 0.19)) * invCanvas + ripOffset * 0.25;
 
-            float blur_px = lerp(2.2, 0.85, bevel_curve) * scale;
-            float r = sampleFrostedBackdrop(clamp(base_uv + disp_shift, 0.002, 0.998), texel, blur_px).r;
-            float g = sampleFrostedBackdrop(clamp(base_uv,              0.002, 0.998), texel, blur_px).g;
-            float b = sampleFrostedBackdrop(clamp(base_uv - disp_shift, 0.002, 0.998), texel, blur_px).b;
-            float3 refracted = float3(r, g, b);
+            // Real Snell RGB chromatic prism dispersion (R bends less, G center, B bends more)
+            float rC = u_backdrop.SampleLevel(u_sampler, clamp(uvG - dispUv, 0.001, 0.999), 0).r;
+            float gC = u_backdrop.SampleLevel(u_sampler, clamp(uvG,          0.001, 0.999), 0).g;
+            float bC = u_backdrop.SampleLevel(u_sampler, clamp(uvG + dispUv, 0.001, 0.999), 0).b;
+            float3 refracted = float3(rC, gC, bC);
 
-            // Slight cool crystal clarity boost on the refracted desktop
-            refracted = lerp(refracted, refracted * float3(0.97, 0.99, 1.03) + 0.025, 0.35 * refraction_mix);
+            // Optical crystal vibrancy boost (saturation = 1.16)
+            float lum = dot(refracted, float3(0.299, 0.587, 0.114));
+            refracted = saturate(lerp(float3(lum, lum, lum), refracted, 1.16));
 
-            // Composite translucent obsidian-to-crystal glass body over refracted backdrop
-            float3 glass_rgb = lerp(refracted, surf.rgb, surf.a);
-            float glass_a = lerp(surf.a, 0.96, refraction_mix);
-            out_rgb = lerp(surf.rgb, glass_rgb, refraction_mix);
-            out_a = glass_a;
+            // Grazing-angle transmitted crystal lip bounce (bottom edge)
+            float lipBounce = t2 * t * saturate(n2.y) * 0.24 * refraction_mix;
+            refracted = saturate(refracted + (refracted * 0.85 + 0.35) * lipBounce);
+
+            // Composite velvety obsidian smoke veil over crystal-clear refracted desktop
+            out_rgb = lerp(refracted, tintRgb, smokeA);
+            out_a = lerp(smokeA, 0.995, refraction_mix);
         }
         else
         {
-            // Smooth fallback frosted obsidian when dragging or before first DXGI frame
-            out_a = max(surf.a, lerp(0.84, 0.62, tint_t));
+            // Fallback smooth obsidian glass during window drags (zero black blocks)
+            out_rgb = tintRgb;
+            out_a = max(smokeA, lerp(0.86, 0.56, ny));
         }
 
-        // Top crown soft specular reflection
-        float top_sheen = exp(-ny * 5.2) * (0.14 + 0.10 * bevel_curve);
-        // Bottom crystal caustic lift
-        float bot_caustic = pow(saturate(ny), 3.0) * bevel_curve * 0.10;
-        out_rgb += float3(0.90, 0.95, 1.0) * (top_sheen + bot_caustic);
+        // Delicate lower crystal bounce strictly hugging the bottom edge (GlassPaint.LowerCrystalBounce)
+        float botBounce = smoothstep(0.76, 1.0, ny);
+        out_rgb = saturate(out_rgb + float3(0.92, 0.96, 1.0) * (botBounce * 0.11));
+
+        // Subtle optical chromatic dispersion strictly along the bottom curved lip
+        float rimDist = max(0.0, -sd);
+        float rimMask = 1.0 - smoothstep(0.0, 1.35 * scale, rimDist);
+        if (tall > 0.12)
+        {
+            float dispMask = smoothstep(0.80, 1.0, ny) * rimMask * (0.4 + 0.6 * tall);
+            float3 prismLip = lerp(float3(0.45, 0.78, 1.0), float3(0.99, 0.79, 0.86), local_uv.x);
+            out_rgb = lerp(out_rgb, prismLip, dispMask * 0.22);
+        }
+
+        // Bottom-ONLY grazing Fresnel catchlight (alpha = 0 along top & upper 60% -> ZERO white top ring!)
+        float rimGrad = smoothstep(0.60, 0.88, ny) * 0.22 + smoothstep(0.86, 1.0, ny) * 0.34;
+        float rimAlpha = rimMask * rimGrad;
+        out_rgb = lerp(out_rgb, float3(0.97, 0.99, 1.0), rimAlpha);
+        out_a = max(out_a, rimAlpha);
+    }
+    else
+    {
+        // Solid Dark (#000000) or Light (#FAFAFC) themes matching BrimDeck dark.json / light.json
+        out_rgb = lerp(u_surface_top.rgb, u_surface_bot.rgb, ny);
+        out_a = lerp(u_surface_top.a, u_surface_bot.a, ny);
+        float rimMask = 1.0 - smoothstep(0.0, 1.0 * scale, max(0.0, -sd));
+        out_rgb = lerp(out_rgb, u_rim_color.rgb, rimMask * u_rim_color.a);
     }
 
-    // Click water ripple specular glint
-    out_rgb += float3(0.76, 0.90, 1.0) * (ripple_sheen * 0.24);
+    // Physical 3D water surface lighting on click ripples (sunlit crest + soft shadow trough)
+    if (abs(rip_sum) > 0.0005 || length(rip_vec) > 0.0005)
+    {
+        float lit = dot(rip_vec, float2(-0.55, -0.83)) * 0.55 + rip_sum * 0.65;
+        float spec = saturate(lit) * 0.22;
+        float shade = saturate(-lit) * 0.14;
+        out_rgb = saturate(out_rgb * (1.0 - shade) + float3(0.92, 0.97, 1.0) * spec);
+    }
 
-    // Crisp 1-DIP inner hairline rim (brighter along top crown, softer at bottom)
-    float rim_band = 1.0 - smoothstep(0.0, 1.35 * scale, max(0.0, -sdf));
-    float4 rim_col = lerp(u_rim_top, u_rim_bot, tint_t);
-    out_rgb = lerp(out_rgb, rim_col.rgb, rim_band * rim_col.a);
-    out_a = max(out_a, rim_band * rim_col.a);
-
-    // Premultiplied alpha output
     float final_a = saturate(out_a) * coverage;
     return float4(saturate(out_rgb) * final_a, final_a);
 }

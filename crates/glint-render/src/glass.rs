@@ -16,33 +16,37 @@ const PS_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/liquid_glass_p
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct GlassUniforms {
-    canvas: [f32; 4],
-    rect: [f32; 4],
-    params: [f32; 4],
-    surface_top: [f32; 4],
-    surface_bot: [f32; 4],
-    rim_top: [f32; 4],
-    rim_bot: [f32; 4],
-    ripples: [[f32; 4]; 3],
+    canvas: [f32; 4],      // (canvas_w_px, canvas_h_px, dpi_scale, tall_factor)
+    rect: [f32; 4],        // (left_px, top_px, width_px, height_px)
+    radii: [f32; 4],       // (r_top_px, r_bot_px, refraction_mix, has_backdrop)
+    flags: [f32; 4],       // (is_glass, is_light, shadow_opacity, time_sec)
+    surface_top: [f32; 4], // RGBA
+    surface_bot: [f32; 4], // RGBA
+    rim_color: [f32; 4],   // RGBA
+    ripple0: [f32; 4],     // (origin_u, origin_v, front, amp)
+    ripple1: [f32; 4],
 }
 
 pub struct GlassDrawParams {
     pub canvas_w_px: f32,
     pub canvas_h_px: f32,
     pub dpi_scale: f32,
+    pub tall_factor: f32,
     pub time_sec: f32,
     pub rect_left_px: f32,
     pub rect_top_px: f32,
     pub rect_w_px: f32,
     pub rect_h_px: f32,
-    pub radius_px: f32,
+    pub radius_top_px: f32,
+    pub radius_bot_px: f32,
     pub refraction_mix: f32,
     pub is_glass: bool,
+    pub is_light: bool,
+    pub shadow_opacity: f32,
     pub surface_top: Color4,
     pub surface_bot: Color4,
-    pub rim_top: Color4,
-    pub rim_bot: Color4,
-    pub ripples: [[f32; 4]; 3],
+    pub rim_color: Color4,
+    pub ripples: [[f32; 4]; 2],
 }
 
 pub struct GlassPipeline {
@@ -126,7 +130,7 @@ impl GlassPipeline {
                 params.canvas_w_px,
                 params.canvas_h_px,
                 params.dpi_scale,
-                params.time_sec,
+                params.tall_factor,
             ],
             rect: [
                 params.rect_left_px,
@@ -134,17 +138,23 @@ impl GlassPipeline {
                 params.rect_w_px,
                 params.rect_h_px,
             ],
-            params: [
-                params.radius_px,
+            radii: [
+                params.radius_top_px,
+                params.radius_bot_px,
                 params.refraction_mix,
                 if backdrop_srv.is_some() { 1.0 } else { 0.0 },
+            ],
+            flags: [
                 if params.is_glass { 1.0 } else { 0.0 },
+                if params.is_light { 1.0 } else { 0.0 },
+                params.shadow_opacity,
+                params.time_sec,
             ],
             surface_top: params.surface_top.to_array(),
             surface_bot: params.surface_bot.to_array(),
-            rim_top: params.rim_top.to_array(),
-            rim_bot: params.rim_bot.to_array(),
-            ripples: params.ripples,
+            rim_color: params.rim_color.to_array(),
+            ripple0: params.ripples[0],
+            ripple1: params.ripples[1],
         };
 
         unsafe {
@@ -161,7 +171,6 @@ impl GlassPipeline {
                 context.Unmap(&self.cb, 0);
             }
 
-            // Reset all D3D11 pipeline state cleanly (Direct2D mutates shared device context state!)
             let clear = [0.0_f32; 4];
             context.ClearRenderTargetView(rtv, &clear);
             context.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
@@ -193,7 +202,6 @@ impl GlassPipeline {
                 context.PSSetShaderResources(0, Some(&[None]));
             }
             context.Draw(3, 0);
-            // Unbind SRV & RTV cleanly before Direct2D draws on the same back buffer
             context.PSSetShaderResources(0, Some(&[None]));
             context.OMSetRenderTargets(None, None);
         }

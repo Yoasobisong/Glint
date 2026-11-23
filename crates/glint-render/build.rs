@@ -46,20 +46,28 @@ fn main() {
         .join("..")
         .join("shaders")
         .join("liquid_glass.hlsl");
-    println!("cargo:rerun-if-changed={}", shader_src.display());
+    let canonical = std::fs::canonicalize(&shader_src).unwrap_or(shader_src);
+    // Strip Windows extended-length \\?\ prefix so Cargo's rerun-if-changed watcher tracks mtime cleanly
+    let clean_path = canonical
+        .to_string_lossy()
+        .trim_start_matches(r"\\?\")
+        .to_string();
+    println!("cargo:rerun-if-changed={clean_path}");
+    println!("cargo:rerun-if-changed=build.rs");
 
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let fxc = find_fxc();
+    let src_path = Path::new(&clean_path);
     compile_shader(
         &fxc,
-        &shader_src,
+        src_path,
         "VSMain",
         "vs_5_0",
         &out_dir.join("liquid_glass_vs.cso"),
     );
     compile_shader(
         &fxc,
-        &shader_src,
+        src_path,
         "PSMain",
         "ps_5_0",
         &out_dir.join("liquid_glass_ps.cso"),

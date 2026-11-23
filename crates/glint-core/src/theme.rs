@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-/// Linear/sRGB premultiplied-ready RGBA color in `[0.0, 1.0]`.
+/// Linear/sRGB RGBA color in `[0.0, 1.0]`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Color4 {
     pub r: f32,
@@ -21,6 +21,14 @@ impl Color4 {
         Self { r, g, b, a: alpha }
     }
 
+    pub const fn from_argb(argb: u32) -> Self {
+        let a = ((argb >> 24) & 0xFF) as f32 / 255.0;
+        let r = ((argb >> 16) & 0xFF) as f32 / 255.0;
+        let g = ((argb >> 8) & 0xFF) as f32 / 255.0;
+        let b = (argb & 0xFF) as f32 / 255.0;
+        Self { r, g, b, a }
+    }
+
     pub fn with_alpha(self, a: f32) -> Self {
         Self {
             a: a.clamp(0.0, 1.0),
@@ -33,7 +41,7 @@ impl Color4 {
     }
 }
 
-/// Glint ships strictly 3 curated themes: Dark, Light, and Liquid Glass.
+/// Glint ships strictly 3 curated themes matching BrimDeck: Dark, Light, and Liquid Glass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum ThemeKind {
     Dark,
@@ -65,53 +73,83 @@ impl ThemeKind {
         matches!(self, ThemeKind::Glass)
     }
 
+    pub fn is_light(self) -> bool {
+        matches!(self, ThemeKind::Light)
+    }
+
     pub fn palette(self) -> ThemePalette {
         match self {
+            // Exact tokens from BrimDeck dark.json
             ThemeKind::Dark => ThemePalette {
-                surface_top: Color4::from_hex(0x121419, 0.96),
-                surface_bottom: Color4::from_hex(0x0B0D11, 0.94),
-                rim_top: Color4::rgba(1.0, 1.0, 1.0, 0.14),
-                rim_bottom: Color4::rgba(1.0, 1.0, 1.0, 0.05),
-                card_fill: Color4::rgba(1.0, 1.0, 1.0, 0.055),
-                card_border: Color4::rgba(1.0, 1.0, 1.0, 0.08),
-                pill_fill: Color4::rgba(1.0, 1.0, 1.0, 0.13),
-                text_primary: Color4::from_hex(0xF5F7FA, 0.98),
-                text_secondary: Color4::from_hex(0xA4B0C2, 0.85),
-                text_muted: Color4::from_hex(0x7B879B, 0.72),
-                accent: Color4::from_hex(0x4EA1FF, 1.0),
-                refraction_strength: 0.0,
-                chromatic_dispersion: 0.0,
+                surface_top: Color4::from_hex(0x000000, 0.985),
+                surface_bottom: Color4::from_hex(0x000000, 0.975),
+                rim: Color4::from_argb(0x12FFFFFF),
+                switch_fill: Color4::from_argb(0x0FFFFFFF),
+                pill_fill: Color4::from_argb(0x24FFFFFF),
+                card_fill: Color4::from_argb(0x12FFFFFF),
+                card_hover: Color4::from_argb(0x18FFFFFF),
+                card_border: Color4::from_argb(0x17FFFFFF),
+                track: Color4::from_argb(0x32FFFFFF),
+                text_primary: Color4::from_hex(0xF5F5F7, 1.0),
+                text_secondary: Color4::from_argb(0x9EEBEBF5),
+                text_muted: Color4::from_argb(0x8CEBEBF5),
+                accent: Color4::from_hex(0x0A84FF, 1.0),
+                warning: Color4::from_hex(0xE5C890, 1.0),
+                critical: Color4::from_hex(0xE78284, 1.0),
+                good: Color4::from_hex(0x98DBB0, 1.0),
+                claude: Color4::from_hex(0xE5A385, 1.0),
+                codex: Color4::from_hex(0x98DBB0, 1.0),
+                antigravity: Color4::from_hex(0x9CB9FF, 1.0),
+                cursor: Color4::from_hex(0xD4D5DF, 1.0),
+                shadow_opacity: 0.28,
             },
+            // Exact tokens from BrimDeck light.json
             ThemeKind::Light => ThemePalette {
-                surface_top: Color4::from_hex(0xF6F8FB, 0.95),
-                surface_bottom: Color4::from_hex(0xE9EEF6, 0.92),
-                rim_top: Color4::rgba(1.0, 1.0, 1.0, 0.85),
-                rim_bottom: Color4::rgba(0.10, 0.14, 0.22, 0.12),
-                card_fill: Color4::rgba(0.08, 0.11, 0.18, 0.045),
-                card_border: Color4::rgba(0.08, 0.11, 0.18, 0.09),
-                pill_fill: Color4::rgba(0.08, 0.11, 0.18, 0.095),
-                text_primary: Color4::from_hex(0x101520, 0.96),
-                text_secondary: Color4::from_hex(0x475368, 0.88),
-                text_muted: Color4::from_hex(0x6D7A91, 0.78),
-                accent: Color4::from_hex(0x0A78FF, 1.0),
-                refraction_strength: 0.0,
-                chromatic_dispersion: 0.0,
+                surface_top: Color4::from_hex(0xFAFAFC, 0.97),
+                surface_bottom: Color4::from_hex(0xF4F5F8, 0.96),
+                rim: Color4::from_argb(0x1F000000),
+                switch_fill: Color4::from_argb(0x0A000000),
+                pill_fill: Color4::from_argb(0x1A000000),
+                card_fill: Color4::from_argb(0x0D000000),
+                card_hover: Color4::from_argb(0x12000000),
+                card_border: Color4::from_argb(0x18000000),
+                track: Color4::from_argb(0x28000000),
+                text_primary: Color4::from_hex(0x1D1D1F, 1.0),
+                text_secondary: Color4::from_argb(0xA6000000),
+                text_muted: Color4::from_argb(0x8F000000),
+                accent: Color4::from_hex(0x0066CC, 1.0),
+                warning: Color4::from_hex(0x9C6A00, 1.0),
+                critical: Color4::from_hex(0xD1343B, 1.0),
+                good: Color4::from_hex(0x1E8A55, 1.0),
+                claude: Color4::from_hex(0xC15F3C, 1.0),
+                codex: Color4::from_hex(0x1E8A55, 1.0),
+                antigravity: Color4::from_hex(0x3B6FE0, 1.0),
+                cursor: Color4::from_hex(0x6E6E78, 1.0),
+                shadow_opacity: 0.20,
             },
+            // Exact tokens from BrimDeck glass.json + GlassPaint.cs
             ThemeKind::Glass => ThemePalette {
-                // Continuous smoked obsidian top dissolving gently into translucent crystal bottom
-                surface_top: Color4::from_hex(0x0D1119, 0.78),
-                surface_bottom: Color4::from_hex(0x131A26, 0.34),
-                rim_top: Color4::rgba(1.0, 1.0, 1.0, 0.36),
-                rim_bottom: Color4::rgba(0.76, 0.89, 1.0, 0.18),
-                card_fill: Color4::rgba(0.08, 0.11, 0.17, 0.38),
-                card_border: Color4::rgba(1.0, 1.0, 1.0, 0.16),
-                pill_fill: Color4::rgba(1.0, 1.0, 1.0, 0.18),
-                text_primary: Color4::from_hex(0xF8FAFF, 0.98),
-                text_secondary: Color4::from_hex(0xD0DCF0, 0.88),
-                text_muted: Color4::from_hex(0x9FB2CF, 0.76),
-                accent: Color4::from_hex(0x52B2FF, 1.0),
-                refraction_strength: 1.0,
-                chromatic_dispersion: 1.0,
+                surface_top: Color4::from_hex(0x030508, 0.96),
+                surface_bottom: Color4::from_hex(0x030508, 0.08),
+                rim: Color4::from_argb(0x26FFFFFF),
+                switch_fill: Color4::from_argb(0x0EFFFFFF),
+                pill_fill: Color4::from_argb(0x22FFFFFF),
+                card_fill: Color4::from_argb(0x0DFFFFFF),
+                card_hover: Color4::from_argb(0x1AFFFFFF),
+                card_border: Color4::from_argb(0x22FFFFFF),
+                track: Color4::from_argb(0x30FFFFFF),
+                text_primary: Color4::from_hex(0xF5F5F7, 1.0),
+                text_secondary: Color4::from_argb(0xB8EBEBF5),
+                text_muted: Color4::from_argb(0x9AEBEBF5),
+                accent: Color4::from_hex(0x0A84FF, 1.0),
+                warning: Color4::from_hex(0xE5C890, 1.0),
+                critical: Color4::from_hex(0xE78284, 1.0),
+                good: Color4::from_hex(0x98DBB0, 1.0),
+                claude: Color4::from_hex(0xE5A385, 1.0),
+                codex: Color4::from_hex(0x98DBB0, 1.0),
+                antigravity: Color4::from_hex(0x9CB9FF, 1.0),
+                cursor: Color4::from_hex(0xD4D5DF, 1.0),
+                shadow_opacity: 0.30,
             },
         }
     }
@@ -121,17 +159,25 @@ impl ThemeKind {
 pub struct ThemePalette {
     pub surface_top: Color4,
     pub surface_bottom: Color4,
-    pub rim_top: Color4,
-    pub rim_bottom: Color4,
-    pub card_fill: Color4,
-    pub card_border: Color4,
+    pub rim: Color4,
+    pub switch_fill: Color4,
     pub pill_fill: Color4,
+    pub card_fill: Color4,
+    pub card_hover: Color4,
+    pub card_border: Color4,
+    pub track: Color4,
     pub text_primary: Color4,
     pub text_secondary: Color4,
     pub text_muted: Color4,
     pub accent: Color4,
-    pub refraction_strength: f32,
-    pub chromatic_dispersion: f32,
+    pub warning: Color4,
+    pub critical: Color4,
+    pub good: Color4,
+    pub claude: Color4,
+    pub codex: Color4,
+    pub antigravity: Color4,
+    pub cursor: Color4,
+    pub shadow_opacity: f32,
 }
 
 #[cfg(test)]
@@ -147,10 +193,9 @@ mod tests {
     }
 
     #[test]
-    fn glass_theme_has_continuous_top_to_bottom_alpha_gradient() {
+    fn glass_theme_matches_brimdeck_obsidian_to_crystal_alpha() {
         let p = ThemeKind::Glass.palette();
-        assert!(p.surface_top.a > 0.7);
-        assert!(p.surface_bottom.a < 0.45);
-        assert!(p.refraction_strength > 0.5);
+        assert!(p.surface_top.a >= 0.94);
+        assert!(p.surface_bottom.a <= 0.12);
     }
 }

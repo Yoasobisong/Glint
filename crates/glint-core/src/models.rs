@@ -1,0 +1,318 @@
+use std::path::PathBuf;
+
+use crate::theme::Color4;
+
+/// Live media & system audio spectrum state.
+#[derive(Debug, Clone, Default)]
+pub struct AudioSnapshot {
+    pub sound_active: bool,
+    pub levels: [f32; 6],
+    pub playing: bool,
+    pub title: String,
+    pub artist: String,
+    pub source_app: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AgentProvider {
+    Claude,
+    Codex,
+    Antigravity,
+    Dsh,
+}
+
+impl AgentProvider {
+    pub fn name(self) -> &'static str {
+        match self {
+            AgentProvider::Claude => "Claude",
+            AgentProvider::Codex => "Codex",
+            AgentProvider::Antigravity => "Antigravity",
+            AgentProvider::Dsh => "DSH",
+        }
+    }
+
+    pub fn glyph(self) -> &'static str {
+        match self {
+            AgentProvider::Claude => "C",
+            AgentProvider::Codex => "X",
+            AgentProvider::Antigravity => "A",
+            AgentProvider::Dsh => "D",
+        }
+    }
+
+    pub fn accent(self) -> Color4 {
+        match self {
+            AgentProvider::Claude => Color4::from_hex(0xE5A385, 1.0),
+            AgentProvider::Codex => Color4::from_hex(0x98DBB0, 1.0),
+            AgentProvider::Antigravity => Color4::from_hex(0x9CB9FF, 1.0),
+            AgentProvider::Dsh => Color4::from_hex(0x6081DA, 1.0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentPhase {
+    Idle,
+    Thinking,
+    Tool,
+    Replying,
+    Approval,
+    Done,
+    Failed,
+}
+
+impl AgentPhase {
+    pub fn label(self) -> &'static str {
+        match self {
+            AgentPhase::Idle => "待命",
+            AgentPhase::Thinking => "思考中",
+            AgentPhase::Tool => "执行工具",
+            AgentPhase::Replying => "回复中",
+            AgentPhase::Approval => "等待确认",
+            AgentPhase::Done => "已完成",
+            AgentPhase::Failed => "出错",
+        }
+    }
+
+    pub fn is_active(self) -> bool {
+        matches!(
+            self,
+            AgentPhase::Thinking | AgentPhase::Tool | AgentPhase::Replying | AgentPhase::Approval
+        )
+    }
+
+    pub fn accent_override(self, provider: AgentProvider) -> Color4 {
+        match self {
+            AgentPhase::Approval => Color4::from_hex(0xF5B547, 1.0),
+            AgentPhase::Failed => Color4::from_hex(0xE78284, 1.0),
+            AgentPhase::Done => Color4::from_hex(0x98DBB0, 1.0),
+            _ => provider.accent(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AgentSession {
+    pub key: String,
+    pub provider: AgentProvider,
+    pub phase: AgentPhase,
+    pub title: String,
+    pub directory: String,
+    pub model: String,
+    pub updated_epoch_sec: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AgentSnapshot {
+    pub sessions: Vec<AgentSession>,
+}
+
+impl AgentSnapshot {
+    pub fn active_count(&self) -> usize {
+        self.sessions.iter().filter(|s| s.phase.is_active()).count()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DeviceBattery {
+    pub name: String,
+    pub percent: u8,
+    pub charging: bool,
+    pub kind_label: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerPlan {
+    Saver,
+    Balanced,
+    Performance,
+}
+
+impl PowerPlan {
+    pub fn label(self) -> &'static str {
+        match self {
+            PowerPlan::Saver => "节能",
+            PowerPlan::Balanced => "平衡",
+            PowerPlan::Performance => "高性能",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ControlSnapshot {
+    pub volume_percent: u8,
+    pub volume_muted: bool,
+    pub brightness_percent: u8,
+    pub brightness_supported: bool,
+    pub dark_mode_on: bool,
+    pub keep_awake: bool,
+    pub mic_muted: bool,
+    pub wifi_label: String,
+    pub bluetooth_on: bool,
+    pub power_plan: PowerPlan,
+    pub audio_output: String,
+    pub batteries: Vec<DeviceBattery>,
+}
+
+impl Default for ControlSnapshot {
+    fn default() -> Self {
+        Self {
+            volume_percent: 50,
+            volume_muted: false,
+            brightness_percent: 80,
+            brightness_supported: false,
+            dark_mode_on: true,
+            keep_awake: false,
+            mic_muted: false,
+            wifi_label: "已连接".to_string(),
+            bluetooth_on: true,
+            power_plan: PowerPlan::Balanced,
+            audio_output: "默认扬声器".to_string(),
+            batteries: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MonitorDetailKind {
+    Cpu,
+    Gpu,
+    Memory,
+    Network,
+    Disk,
+}
+
+impl MonitorDetailKind {
+    pub const ALL: [MonitorDetailKind; 5] = [
+        MonitorDetailKind::Cpu,
+        MonitorDetailKind::Gpu,
+        MonitorDetailKind::Memory,
+        MonitorDetailKind::Network,
+        MonitorDetailKind::Disk,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MonitorDetailKind::Cpu => "CPU",
+            MonitorDetailKind::Gpu => "GPU",
+            MonitorDetailKind::Memory => "内存",
+            MonitorDetailKind::Network => "网络",
+            MonitorDetailKind::Disk => "磁盘",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessSort {
+    Cpu,
+    Memory,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProcEntry {
+    pub pid: u32,
+    pub name: String,
+    pub cpu_percent: f32,
+    pub mem_mb: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct DiskVolume {
+    pub mount: String,
+    pub used_gb: f32,
+    pub total_gb: f32,
+}
+
+impl DiskVolume {
+    pub fn used_fraction(&self) -> f32 {
+        if self.total_gb <= 0.01 {
+            0.0
+        } else {
+            (self.used_gb / self.total_gb).clamp(0.0, 1.0)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MonitorSnapshot {
+    pub cpu_percent: f32,
+    pub cpu_cores: Vec<f32>,
+    pub cpu_history: Vec<f32>,
+    pub mem_used_gb: f32,
+    pub mem_total_gb: f32,
+    pub mem_percent: f32,
+    pub mem_history: Vec<f32>,
+    pub gpu_name: String,
+    pub gpu_percent: f32,
+    pub gpu_vram_used_gb: f32,
+    pub gpu_vram_total_gb: f32,
+    pub gpu_history: Vec<f32>,
+    pub net_down_kbps: f32,
+    pub net_up_kbps: f32,
+    pub net_down_history: Vec<f32>,
+    pub net_up_history: Vec<f32>,
+    pub disks: Vec<DiskVolume>,
+    pub top_cpu_procs: Vec<ProcEntry>,
+    pub top_mem_procs: Vec<ProcEntry>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProviderUsage {
+    pub name: String,
+    pub color: Color4,
+    pub today_tokens: u64,
+    pub week_tokens: u64,
+    pub today_cost_usd: f64,
+    pub week_cost_usd: f64,
+    pub sessions_7d: u32,
+    pub quota_fraction: Option<f32>,
+    pub status_label: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UsageSnapshot {
+    pub providers: Vec<ProviderUsage>,
+    pub total_today_tokens: u64,
+    pub total_week_tokens: u64,
+    pub total_week_cost_usd: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClipEntry {
+    pub id: u64,
+    pub preview: String,
+    pub full_text: String,
+    pub time_label: String,
+    pub kind_label: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct StagedFile {
+    pub name: String,
+    pub path: PathBuf,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct HubSnapshot {
+    pub clips: Vec<ClipEntry>,
+    pub files: Vec<StagedFile>,
+    pub localsend_active: bool,
+    pub localsend_alias: String,
+    pub localsend_port: u16,
+    pub localsend_peers: Vec<String>,
+    pub transfer_progress: Option<f32>,
+    pub transfer_label: String,
+}
+
+/// Complete live telemetry & app state consumed by `glint-ui` each frame.
+#[derive(Debug, Clone, Default)]
+pub struct AppSnapshot {
+    pub clock_hhmm: String,
+    pub audio: AudioSnapshot,
+    pub agents: AgentSnapshot,
+    pub controls: ControlSnapshot,
+    pub monitor: MonitorSnapshot,
+    pub usage: UsageSnapshot,
+    pub hub: HubSnapshot,
+}

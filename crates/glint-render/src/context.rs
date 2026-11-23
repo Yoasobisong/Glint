@@ -24,9 +24,9 @@ use windows::Win32::Graphics::DirectComposition::{
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
-    IDWriteFactory, IDWriteTextFormat,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
@@ -37,15 +37,24 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::core::{Interface, w};
 
+use crate::charts::{draw_bipolar_chart, draw_core_columns, draw_progress_ring, draw_sparkline};
+use crate::droplet::draw_liquid_droplet;
 use crate::glass::{GlassDrawParams, GlassPipeline};
+use crate::icons::{IconKind, IconPainter};
 
 #[derive(Debug, Clone, Copy)]
 pub enum TextStyle {
+    ClockCenter,
     PillTitle,
     TabLabel,
     PageHeading,
+    MetricBig,
+    MetricMid,
     Body,
+    BodyRight,
     Caption,
+    CaptionRight,
+    CaptionCenter,
 }
 
 /// Complete native Windows 11 GPU renderer:
@@ -71,12 +80,19 @@ pub struct RenderContext {
     glass: GlassPipeline,
     backdrop: GpuBackdropCapture,
     brush_cache: ID2D1SolidColorBrush,
+    icons: IconPainter,
 
+    fmt_clock: IDWriteTextFormat,
     fmt_pill: IDWriteTextFormat,
     fmt_tab: IDWriteTextFormat,
     fmt_heading: IDWriteTextFormat,
+    fmt_metric_big: IDWriteTextFormat,
+    fmt_metric_mid: IDWriteTextFormat,
     fmt_body: IDWriteTextFormat,
+    fmt_body_right: IDWriteTextFormat,
     fmt_caption: IDWriteTextFormat,
+    fmt_caption_right: IDWriteTextFormat,
+    fmt_caption_center: IDWriteTextFormat,
 
     width_px: u32,
     height_px: u32,
@@ -127,7 +143,6 @@ impl RenderContext {
             };
             let swap_chain = dxgi_factory.CreateSwapChainForComposition(&device, &sc_desc, None)?;
 
-            // Direct2D + DirectWrite bound to the same DXGI device
             let d2d_factory: ID2D1Factory1 =
                 D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let d2d_device = d2d_factory.CreateDevice(&dxgi_device)?;
@@ -137,7 +152,6 @@ impl RenderContext {
 
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
 
-            // DirectComposition visual tree targeting HWND
             let dcomp_device: IDCompositionDevice = DCompositionCreateDevice(&dxgi_device)?;
             let dcomp_target = dcomp_device.CreateTargetForHwnd(hwnd, true)?;
             let dcomp_visual = dcomp_device.CreateVisual()?;
@@ -156,12 +170,85 @@ impl RenderContext {
                 },
                 None,
             )?;
+            let icons = IconPainter::new(&d2d_factory)?;
 
-            let fmt_pill = make_text_format(&dwrite, 12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?;
-            let fmt_tab = make_text_format(&dwrite, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, true)?;
-            let fmt_heading = make_text_format(&dwrite, 16.0, DWRITE_FONT_WEIGHT_BOLD, false)?;
-            let fmt_body = make_text_format(&dwrite, 12.5, DWRITE_FONT_WEIGHT_NORMAL, false)?;
-            let fmt_caption = make_text_format(&dwrite, 11.0, DWRITE_FONT_WEIGHT_NORMAL, false)?;
+            let fmt_clock = make_text_format(
+                &dwrite,
+                12.0,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+                true,
+            )?;
+            let fmt_pill = make_text_format(
+                &dwrite,
+                12.5,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                true,
+            )?;
+            let fmt_tab = make_text_format(
+                &dwrite,
+                11.5,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+                true,
+            )?;
+            let fmt_heading = make_text_format(
+                &dwrite,
+                15.0,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                false,
+            )?;
+            let fmt_metric_big = make_text_format(
+                &dwrite,
+                22.0,
+                DWRITE_FONT_WEIGHT_BOLD,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                false,
+            )?;
+            let fmt_metric_mid = make_text_format(
+                &dwrite,
+                17.0,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                false,
+            )?;
+            let fmt_body = make_text_format(
+                &dwrite,
+                12.0,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                true,
+            )?;
+            let fmt_body_right = make_text_format(
+                &dwrite,
+                12.0,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+                true,
+            )?;
+            let fmt_caption = make_text_format(
+                &dwrite,
+                10.5,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                true,
+            )?;
+            let fmt_caption_right = make_text_format(
+                &dwrite,
+                10.5,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+                true,
+            )?;
+            let fmt_caption_center = make_text_format(
+                &dwrite,
+                10.5,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+                true,
+            )?;
 
             let mut me = Self {
                 device,
@@ -180,11 +267,18 @@ impl RenderContext {
                 glass,
                 backdrop,
                 brush_cache,
+                icons,
+                fmt_clock,
                 fmt_pill,
                 fmt_tab,
                 fmt_heading,
+                fmt_metric_big,
+                fmt_metric_mid,
                 fmt_body,
+                fmt_body_right,
                 fmt_caption,
+                fmt_caption_right,
+                fmt_caption_center,
                 width_px: w,
                 height_px: h,
                 dpi: dpi as f32,
@@ -221,6 +315,7 @@ impl RenderContext {
         }
         self.bind_back_buffer()?;
         let _ = self.backdrop.ensure_texture(&self.device, w, h);
+        self.dcomp_dirty = true;
         Ok(())
     }
 
@@ -252,7 +347,6 @@ impl RenderContext {
         }
     }
 
-    /// Non-blocking GPU-to-GPU desktop backdrop capture refresh.
     pub fn refresh_backdrop(&mut self, screen_x: i32, screen_y: i32, active: bool) -> bool {
         if !active {
             return false;
@@ -275,7 +369,11 @@ impl RenderContext {
         self.backdrop.invalidate();
     }
 
-    pub fn render_frame<F>(&mut self, glass_params: &GlassDrawParams, draw_ui: F) -> (windows::core::Result<()>, windows::core::Result<()>)
+    pub fn render_frame<F>(
+        &mut self,
+        glass_params: &GlassDrawParams,
+        draw_ui: F,
+    ) -> (windows::core::Result<()>, windows::core::Result<()>)
     where
         F: FnOnce(&ID2D1Factory1, &ID2D1DeviceContext, &mut UiPainter<'_>),
     {
@@ -291,13 +389,21 @@ impl RenderContext {
         unsafe {
             self.d2d_ctx.BeginDraw();
             let mut painter = UiPainter {
+                factory: &self.d2d_factory,
                 d2d: &self.d2d_ctx,
                 brush: &self.brush_cache,
+                icons: &self.icons,
+                fmt_clock: &self.fmt_clock,
                 fmt_pill: &self.fmt_pill,
                 fmt_tab: &self.fmt_tab,
                 fmt_heading: &self.fmt_heading,
+                fmt_metric_big: &self.fmt_metric_big,
+                fmt_metric_mid: &self.fmt_metric_mid,
                 fmt_body: &self.fmt_body,
+                fmt_body_right: &self.fmt_body_right,
                 fmt_caption: &self.fmt_caption,
+                fmt_caption_right: &self.fmt_caption_right,
+                fmt_caption_center: &self.fmt_caption_center,
             };
             draw_ui(&self.d2d_factory, &self.d2d_ctx, &mut painter);
             let end_res = self.d2d_ctx.EndDraw(None, None);
@@ -312,16 +418,28 @@ impl RenderContext {
             (end_res, pres_res)
         }
     }
+
+    pub fn dwrite_factory(&self) -> &IDWriteFactory {
+        &self.dwrite
+    }
 }
 
 pub struct UiPainter<'a> {
+    factory: &'a ID2D1Factory1,
     d2d: &'a ID2D1DeviceContext,
     brush: &'a ID2D1SolidColorBrush,
+    icons: &'a IconPainter,
+    fmt_clock: &'a IDWriteTextFormat,
     fmt_pill: &'a IDWriteTextFormat,
     fmt_tab: &'a IDWriteTextFormat,
     fmt_heading: &'a IDWriteTextFormat,
+    fmt_metric_big: &'a IDWriteTextFormat,
+    fmt_metric_mid: &'a IDWriteTextFormat,
     fmt_body: &'a IDWriteTextFormat,
+    fmt_body_right: &'a IDWriteTextFormat,
     fmt_caption: &'a IDWriteTextFormat,
+    fmt_caption_right: &'a IDWriteTextFormat,
+    fmt_caption_center: &'a IDWriteTextFormat,
 }
 
 impl<'a> UiPainter<'a> {
@@ -386,6 +504,22 @@ impl<'a> UiPainter<'a> {
         }
     }
 
+    pub fn draw_line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, stroke_w: f32, color: Color4) {
+        if color.a <= 0.001 {
+            return;
+        }
+        self.set_color(color);
+        unsafe {
+            self.d2d.DrawLine(
+                D2D_POINT_2F { x: x1, y: y1 },
+                D2D_POINT_2F { x: x2, y: y2 },
+                self.brush,
+                stroke_w,
+                None,
+            );
+        }
+    }
+
     pub fn fill_circle(&mut self, cx: f32, cy: f32, r: f32, color: Color4) {
         if color.a <= 0.001 || r <= 0.0 {
             return;
@@ -399,6 +533,117 @@ impl<'a> UiPainter<'a> {
         unsafe {
             self.d2d.FillEllipse(&ell, self.brush);
         }
+    }
+
+    pub fn draw_icon(&mut self, kind: IconKind, x: f32, y: f32, size: f32, color: Color4) {
+        self.icons.draw(self.d2d, self.brush, kind, x, y, size, color);
+    }
+
+    pub fn draw_sparkline(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        samples: &[f32],
+        color: Color4,
+        fill_alpha: f32,
+        stroke_w: f32,
+    ) {
+        draw_sparkline(
+            self.factory,
+            self.d2d,
+            self.brush,
+            x,
+            y,
+            w,
+            h,
+            samples,
+            color,
+            fill_alpha,
+            stroke_w,
+        );
+    }
+
+    pub fn draw_bipolar_chart(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        down: &[f32],
+        up: &[f32],
+        down_col: Color4,
+        up_col: Color4,
+        mid_line: Color4,
+    ) {
+        draw_bipolar_chart(
+            self.factory,
+            self.d2d,
+            self.brush,
+            x,
+            y,
+            w,
+            h,
+            down,
+            up,
+            down_col,
+            up_col,
+            mid_line,
+        );
+    }
+
+    pub fn draw_core_columns(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        cores: &[f32],
+        base: Color4,
+        warn: Color4,
+        crit: Color4,
+        track: Color4,
+    ) {
+        draw_core_columns(
+            self.d2d, self.brush, x, y, w, h, cores, base, warn, crit, track,
+        );
+    }
+
+    pub fn draw_ring(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        stroke_w: f32,
+        fraction: f32,
+        track: Color4,
+        fill: Color4,
+    ) {
+        draw_progress_ring(
+            self.factory,
+            self.d2d,
+            self.brush,
+            cx,
+            cy,
+            radius,
+            stroke_w,
+            fraction,
+            track,
+            fill,
+        );
+    }
+
+    pub fn draw_droplet(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        accent: Color4,
+        pulse: f32,
+        alpha: f32,
+    ) {
+        draw_liquid_droplet(self.d2d, self.brush, cx, cy, radius, accent, pulse, alpha);
     }
 
     pub fn draw_text(
@@ -416,11 +661,17 @@ impl<'a> UiPainter<'a> {
         }
         self.set_color(color);
         let fmt = match style {
+            TextStyle::ClockCenter => self.fmt_clock,
             TextStyle::PillTitle => self.fmt_pill,
             TextStyle::TabLabel => self.fmt_tab,
             TextStyle::PageHeading => self.fmt_heading,
+            TextStyle::MetricBig => self.fmt_metric_big,
+            TextStyle::MetricMid => self.fmt_metric_mid,
             TextStyle::Body => self.fmt_body,
+            TextStyle::BodyRight => self.fmt_body_right,
             TextStyle::Caption => self.fmt_caption,
+            TextStyle::CaptionRight => self.fmt_caption_right,
+            TextStyle::CaptionCenter => self.fmt_caption_center,
         };
         let wide: Vec<u16> = text.encode_utf16().collect();
         let rect = D2D_RECT_F {
@@ -467,7 +718,8 @@ fn make_text_format(
     dwrite: &IDWriteFactory,
     size: f32,
     weight: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT,
-    center_h: bool,
+    align: DWRITE_TEXT_ALIGNMENT,
+    center_v: bool,
 ) -> windows::core::Result<IDWriteTextFormat> {
     unsafe {
         let fmt = dwrite.CreateTextFormat(
@@ -479,23 +731,13 @@ fn make_text_format(
             size,
             w!("zh-CN"),
         )?;
-        let _ = fmt.SetTextAlignment(if center_h {
-            DWRITE_TEXT_ALIGNMENT_CENTER
-        } else {
-            DWRITE_TEXT_ALIGNMENT_LEADING
-        });
-        let _ = fmt.SetParagraphAlignment(if center_h {
+        let _ = fmt.SetTextAlignment(align);
+        let _ = fmt.SetParagraphAlignment(if center_v {
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER
         } else {
             DWRITE_PARAGRAPH_ALIGNMENT_NEAR
         });
         let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         Ok(fmt)
-    }
-}
-
-impl RenderContext {
-    pub fn dwrite_factory(&self) -> &IDWriteFactory {
-        &self.dwrite
     }
 }

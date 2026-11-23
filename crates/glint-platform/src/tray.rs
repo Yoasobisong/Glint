@@ -23,6 +23,7 @@ const CMD_THEME_GLASS: u32 = 1012;
 const CMD_TOGGLE_EXPANDED_REFRACTION: u32 = 1020;
 const CMD_TOGGLE_MUSIC_PAGE: u32 = 1021;
 const CMD_TOGGLE_DEMO_WAVE: u32 = 1022;
+const CMD_OPEN_SETTINGS: u32 = 1030;
 const CMD_QUIT: u32 = 1099;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +33,7 @@ pub enum TrayAction {
     ToggleExpandedRefraction,
     ToggleMusicPage,
     ToggleDemoWave,
+    OpenSettings,
     Quit,
 }
 
@@ -106,6 +108,7 @@ impl TrayIcon {
                 demo_wave,
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            append(CMD_OPEN_SETTINGS, "打开设置窗口…", false);
             append(CMD_QUIT, "退出 Glint", false);
 
             let mut pt = POINT::default();
@@ -130,6 +133,7 @@ impl TrayIcon {
                 CMD_TOGGLE_EXPANDED_REFRACTION => Some(TrayAction::ToggleExpandedRefraction),
                 CMD_TOGGLE_MUSIC_PAGE => Some(TrayAction::ToggleMusicPage),
                 CMD_TOGGLE_DEMO_WAVE => Some(TrayAction::ToggleDemoWave),
+                CMD_OPEN_SETTINGS => Some(TrayAction::OpenSettings),
                 CMD_QUIT => Some(TrayAction::Quit),
                 _ => None,
             }

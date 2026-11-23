@@ -13,34 +13,43 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 const WM_MOUSELEAVE: u32 = 0x02A3;
+use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, GetWindowRect, HHOOK, IDC_ARROW, LoadCursorW, MSG, PM_REMOVE, PeekMessageW,
-    PostMessageW, PostQuitMessage, RegisterClassExW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOZORDER, SetWindowDisplayAffinity, SetWindowPos, SetWindowsHookExW, ShowWindow,
-    TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE, WH_MOUSE_LL, WM_APP,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSEXW,
-    HTCLIENT, HTTRANSPARENT, WS_EX_NOACTIVATE,
+    DispatchMessageW, GetWindowRect, HHOOK, HTCLIENT, HTTRANSPARENT, IDC_ARROW, LoadCursorW, MSG,
+    PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowDisplayAffinity, SetWindowPos,
+    SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE,
+    WH_MOUSE_LL, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_HOTKEY,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_ACCEPTFILES, WS_EX_NOACTIVATE,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::PCWSTR;
 
+use std::path::PathBuf;
 use crate::dpi::{MonitorGeometry, primary_monitor_geometry};
 use crate::drag_watch::WM_GLINT_DRAG_CHANGED;
+use crate::settings_win::{WM_GLINT_SETTINGS_CHANGED, WM_GLINT_SETTINGS_CLOSED};
 use crate::tray::WM_GLINT_TRAY;
 
 const WM_GLINT_OUTSIDE_CLICK: u32 = WM_APP + 15;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum PlatformEvent {
     MouseMove { x_dip: f32, y_dip: f32 },
     MouseLeave,
+    LeftDown { x_dip: f32, y_dip: f32 },
     LeftClick { x_dip: f32, y_dip: f32 },
     RightClick { x_dip: f32, y_dip: f32 },
     MouseWheel { delta_steps: i32 },
+    DroppedFiles(Vec<PathBuf>),
+    Hotkey(i32),
+    EscapePressed,
     OutsideClick,
     DragChanged(bool),
+    SettingsChanged,
+    SettingsClosed,
     TrayLeftClick,
     TrayRightClick,
     DpiOrDisplayChanged,
@@ -126,12 +135,16 @@ impl WindowHost {
             CURRENT_SCALE.with(|s| *s.borrow_mut() = monitor.scale);
             let px_w = monitor.dip_to_px(canvas_w_dip).max(64);
             let px_h = monitor.dip_to_px(canvas_h_dip).max(32);
-            let screen_x = monitor.work_left + (monitor.work_width() - px_w) / 2;
-            let screen_y = monitor.work_top + monitor.dip_to_px(top_margin_dip);
+            let screen_x = monitor.monitor_left + (monitor.monitor_width() - px_w) / 2;
+            let screen_y = monitor.monitor_top + monitor.dip_to_px(top_margin_dip);
 
             let title: Vec<u16> = "Glint\0".encode_utf16().collect();
             let hwnd = CreateWindowExW(
-                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_NOREDIRECTIONBITMAP
+                    | WS_EX_TOPMOST
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_NOACTIVATE
+                    | WS_EX_ACCEPTFILES,
                 PCWSTR(class_name.as_ptr()),
                 PCWSTR(title.as_ptr()),
                 WS_POPUP,
@@ -147,6 +160,7 @@ impl WindowHost {
 
             // Exclude Glint from DXGI Desktop Duplication so glass never refracts itself!
             let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+            DragAcceptFiles(hwnd, true);
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
 
             Ok(Self {
@@ -162,6 +176,15 @@ impl WindowHost {
                 last_region: (0, 0, 0, 0, 0),
                 outside_hook: None,
             })
+        }
+    }
+
+    pub fn set_visible(&self, visible: bool) {
+        unsafe {
+            let _ = ShowWindow(
+                self.hwnd,
+                if visible { SW_SHOWNOACTIVATE } else { SW_HIDE },
+            );
         }
     }
 
@@ -186,8 +209,8 @@ impl WindowHost {
         CURRENT_SCALE.with(|s| *s.borrow_mut() = mon.scale);
         let px_w = mon.dip_to_px(self.canvas_w_dip).max(64);
         let px_h = mon.dip_to_px(self.canvas_h_dip).max(32);
-        let screen_x = mon.work_left + (mon.work_width() - px_w) / 2;
-        let screen_y = mon.work_top + mon.dip_to_px(self.top_margin_dip);
+        let screen_x = mon.monitor_left + (mon.monitor_width() - px_w) / 2;
+        let screen_y = mon.monitor_top + mon.dip_to_px(self.top_margin_dip);
         let size_changed = self.px_w != px_w as u32 || self.px_h != px_h as u32;
         self.monitor = mon;
         self.screen_x = screen_x;
@@ -343,9 +366,55 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             push_event(PlatformEvent::MouseLeave);
             LRESULT(0)
         }
+        WM_LBUTTONDOWN => {
+            let (x_dip, y_dip) = lparam_to_dip(lparam);
+            push_event(PlatformEvent::LeftDown { x_dip, y_dip });
+            LRESULT(0)
+        }
         WM_LBUTTONUP => {
             let (x_dip, y_dip) = lparam_to_dip(lparam);
             push_event(PlatformEvent::LeftClick { x_dip, y_dip });
+            LRESULT(0)
+        }
+        WM_DROPFILES => {
+            let hdrop = HDROP(wparam.0 as *mut _);
+            let count = unsafe { DragQueryFileW(hdrop, 0xFFFF_FFFF, None) };
+            let mut paths = Vec::new();
+            for i in 0..count.min(32) {
+                let len = unsafe { DragQueryFileW(hdrop, i, None) };
+                if len > 0 {
+                    let mut buf = vec![0u16; (len + 1) as usize];
+                    unsafe {
+                        let _ = DragQueryFileW(hdrop, i, Some(&mut buf));
+                    }
+                    let s = String::from_utf16_lossy(&buf[..len as usize]);
+                    paths.push(PathBuf::from(s));
+                }
+            }
+            unsafe {
+                DragFinish(hdrop);
+            }
+            if !paths.is_empty() {
+                push_event(PlatformEvent::DroppedFiles(paths));
+            }
+            LRESULT(0)
+        }
+        WM_HOTKEY => {
+            push_event(PlatformEvent::Hotkey(wparam.0 as i32));
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            if wparam.0 == 0x1B {
+                push_event(PlatformEvent::EscapePressed);
+            }
+            LRESULT(0)
+        }
+        WM_GLINT_SETTINGS_CHANGED => {
+            push_event(PlatformEvent::SettingsChanged);
+            LRESULT(0)
+        }
+        WM_GLINT_SETTINGS_CLOSED => {
+            push_event(PlatformEvent::SettingsClosed);
             LRESULT(0)
         }
         WM_RBUTTONUP => {

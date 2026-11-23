@@ -15,6 +15,8 @@ pub struct MonitorGeometry {
     pub work_bottom: i32,
     pub monitor_left: i32,
     pub monitor_top: i32,
+    pub monitor_right: i32,
+    pub monitor_bottom: i32,
     pub dpi: u32,
     pub scale: f32,
 }
@@ -24,14 +26,28 @@ impl MonitorGeometry {
         (self.work_right - self.work_left).max(1)
     }
 
+    pub fn monitor_width(&self) -> i32 {
+        (self.monitor_right - self.monitor_left).max(1)
+    }
+
     pub fn dip_to_px(&self, dip: f32) -> i32 {
         (dip * self.scale).round() as i32
     }
 }
 
+use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+use windows::Win32::System::Threading::GetCurrentProcess;
+
 pub fn enable_per_monitor_dpi() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
+/// Gently trims cold startup/idle pages from the OS working set to keep Task Manager RAM ultra-low.
+pub fn trim_working_set() {
+    unsafe {
+        let _ = K32EmptyWorkingSet(GetCurrentProcess());
     }
 }
 
@@ -67,6 +83,8 @@ pub fn primary_monitor_geometry(hwnd: Option<HWND>) -> MonitorGeometry {
             work_bottom: rc.bottom,
             monitor_left: mrc.left,
             monitor_top: mrc.top,
+            monitor_right: mrc.right,
+            monitor_bottom: mrc.bottom,
             dpi,
             scale: dpi as f32 / 96.0,
         }
