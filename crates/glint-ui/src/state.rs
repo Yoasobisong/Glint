@@ -1,4 +1,4 @@
-use glint_core::{MonitorDetailKind, PageKind, ProcessSort};
+use glint_core::{MonitorDetailKind, PageKind, ProcessSort, UsagePeriod};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SliderKind {
@@ -21,6 +21,7 @@ pub enum UiAction {
     // Control Center actions
     ToggleDarkMode,
     ToggleKeepAwake,
+    ToggleMicMute,
     CyclePowerPlan,
     OpenWifiSettings,
     OpenBluetoothSettings,
@@ -30,15 +31,24 @@ pub enum UiAction {
 
     // Hardware Monitor actions
     SelectMonitorDetail(Option<MonitorDetailKind>),
+    SelectGpu(usize),
     SetProcessSort(ProcessSort),
     SelectProcess(u32),
+    OpenProcessFolder(u32),
     KillProcess(u32),
+
+    // Usage actions
+    CycleUsagePeriod,
+    SelectUsageDetail(Option<usize>),
 
     // Transfer Hub actions
     CopyClip(usize),
+    PinClip(usize),
+    DeleteClip(usize),
     ClearClips,
     ToggleLocalSend,
-    ClearStagedFiles,
+    OpenStagedFile(usize),
+    RemoveStagedFile(usize),
 
     // Music actions
     MediaPrev,
@@ -49,10 +59,15 @@ pub enum UiAction {
 #[derive(Debug, Clone)]
 pub struct UiViewState {
     pub monitor_detail: Option<MonitorDetailKind>,
+    pub selected_gpu_idx: usize,
     pub process_sort: ProcessSort,
+    pub proc_scroll: usize,
     pub selected_proc_pid: Option<u32>,
     pub confirm_kill_pid: Option<u32>,
     pub dragging_slider: Option<SliderKind>,
+    pub usage_period: UsagePeriod,
+    pub usage_detail_idx: Option<usize>,
+    pub clip_scroll: usize,
     pub copied_clip_id: Option<u64>,
     pub copied_toast_sec: f32,
     pub hovered_pt: Option<(f32, f32)>,
@@ -62,10 +77,15 @@ impl Default for UiViewState {
     fn default() -> Self {
         Self {
             monitor_detail: None,
+            selected_gpu_idx: 0,
             process_sort: ProcessSort::Cpu,
+            proc_scroll: 0,
             selected_proc_pid: None,
             confirm_kill_pid: None,
             dragging_slider: None,
+            usage_period: UsagePeriod::Week,
+            usage_detail_idx: None,
+            clip_scroll: 0,
             copied_clip_id: None,
             copied_toast_sec: 0.0,
             hovered_pt: None,
@@ -93,6 +113,10 @@ impl UiViewState {
         }
         if self.monitor_detail.is_some() {
             self.monitor_detail = None;
+            return true;
+        }
+        if self.usage_detail_idx.is_some() {
+            self.usage_detail_idx = None;
             return true;
         }
         false

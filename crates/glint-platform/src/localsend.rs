@@ -1,7 +1,16 @@
-use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use glint_core::StagedFile;
 use serde::{Deserialize, Serialize};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::core::{PCWSTR, w};
 
 const LOCALSEND_MULTICAST: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 167);
 const LOCALSEND_PORT: u16 = 53317;
@@ -20,11 +29,22 @@ struct Announcement {
     announce: bool,
 }
 
-/// Real LocalSend v2 UDP multicast discovery service (`224.0.0.167:53317`).
-/// Zero sockets and zero memory when toggled OFF.
+#[derive(Default)]
+struct SharedTransfer {
+    received_files: Vec<StagedFile>,
+    progress: Option<f32>,
+    label: String,
+}
+
+/// Real LocalSend v2 LAN service:
+/// - UDP multicast discovery (`224.0.0.167:53317`)
+/// - Lightweight HTTP v2 receiver (`GET /api/localsend/v2/info`, `POST /api/localsend/v2/prepare-upload`, `POST /api/localsend/v2/upload`)
+/// - Zero sockets & zero threads when toggled OFF!
 pub struct LocalSendDiscovery {
     active: bool,
     socket: Option<UdpSocket>,
+    stop_flag: Arc<AtomicBool>,
+    shared: Arc<Mutex<SharedTransfer>>,
     alias: String,
     fingerprint: String,
     peers: Vec<(String, Instant)>,
@@ -37,11 +57,19 @@ impl Default for LocalSendDiscovery {
         Self {
             active: false,
             socket: None,
+            stop_flag: Arc::new(AtomicBool::new(true)),
+            shared: Arc::new(Mutex::new(SharedTransfer::default())),
             alias: format!("Glint · {host}"),
             fingerprint: format!("glint-{}", host.to_lowercase()),
             peers: Vec::new(),
             last_announce: None,
         }
+    }
+}
+
+impl Drop for LocalSendDiscovery {
+    fn drop(&mut self) {
+        self.stop_flag.store(true, Ordering::Release);
     }
 }
 
@@ -62,6 +90,20 @@ impl LocalSendDiscovery {
         self.peers.iter().map(|(n, _)| n.clone()).collect()
     }
 
+    pub fn take_received_files(&self) -> Vec<StagedFile> {
+        self.shared
+            .lock()
+            .map(|mut g| std::mem::take(&mut g.received_files))
+            .unwrap_or_default()
+    }
+
+    pub fn transfer_status(&self) -> (Option<f32>, String) {
+        self.shared
+            .lock()
+            .map(|g| (g.progress, g.label.clone()))
+            .unwrap_or((None, String::new()))
+    }
+
     pub fn set_active(&mut self, enable: bool) {
         if self.active == enable {
             return;
@@ -74,10 +116,21 @@ impl LocalSendDiscovery {
                 self.socket = Some(sock);
                 self.announce_now();
             }
+            self.stop_flag = Arc::new(AtomicBool::new(false));
+            let stop = Arc::clone(&self.stop_flag);
+            let shared = Arc::clone(&self.shared);
+            let alias = self.alias.clone();
+            let fp = self.fingerprint.clone();
+            std::thread::spawn(move || run_http_receiver(stop, shared, alias, fp));
         } else {
+            self.stop_flag.store(true, Ordering::Release);
             self.socket = None;
             self.peers.clear();
             self.last_announce = None;
+            if let Ok(mut g) = self.shared.lock() {
+                g.progress = None;
+                g.label.clear();
+            }
         }
     }
 
@@ -134,5 +187,207 @@ impl LocalSendDiscovery {
             let dest = SocketAddrV4::new(LOCALSEND_MULTICAST, LOCALSEND_PORT);
             let _ = sock.send_to(&bytes, dest);
         }
+    }
+
+    pub fn open_file(path: &Path) {
+        let mut wide: Vec<u16> = path.to_string_lossy().encode_utf16().collect();
+        wide.push(0);
+        unsafe {
+            ShellExecuteW(
+                HWND::default(),
+                w!("open"),
+                PCWSTR(wide.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+}
+
+fn run_http_receiver(
+    stop: Arc<AtomicBool>,
+    shared: Arc<Mutex<SharedTransfer>>,
+    alias: String,
+    fingerprint: String,
+) {
+    let Ok(listener) = TcpListener::bind(("0.0.0.0", LOCALSEND_PORT)) else {
+        return;
+    };
+    let _ = listener.set_nonblocking(true);
+    let mut pending_names: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+
+    while !stop.load(Ordering::Acquire) {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                handle_http_client(&mut stream, &shared, &alias, &fingerprint, &mut pending_names);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(80));
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+fn handle_http_client(
+    stream: &mut TcpStream,
+    shared: &Arc<Mutex<SharedTransfer>>,
+    alias: &str,
+    fingerprint: &str,
+    pending_names: &mut std::collections::HashMap<String, String>,
+) {
+    let mut header_buf = Vec::with_capacity(4096);
+    let mut byte = [0u8; 1];
+    while header_buf.len() < 16384 {
+        match stream.read(&mut byte) {
+            Ok(1) => {
+                header_buf.push(byte[0]);
+                if header_buf.ends_with(b"\r\n\r\n") {
+                    break;
+                }
+            }
+            _ => return,
+        }
+    }
+    let header_str = String::from_utf8_lossy(&header_buf);
+    let first_line = header_str.lines().next().unwrap_or("");
+    let mut parts = first_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let path_and_q = parts.next().unwrap_or("");
+
+    let content_len: usize = header_str
+        .lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            if k.eq_ignore_ascii_case("content-length") {
+                v.trim().parse().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
+
+    if method == "GET" && path_and_q.starts_with("/api/localsend/v2/info") {
+        let body = format!(
+            r#"{{"alias":"{alias}","version":"2.0","deviceModel":"Windows","deviceType":"desktop","fingerprint":"{fingerprint}","download":false}}"#
+        );
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = stream.write_all(resp.as_bytes());
+        return;
+    }
+
+    if method == "POST" && path_and_q.starts_with("/api/localsend/v2/prepare-upload") {
+        let mut body = vec![0u8; content_len.min(256 * 1024)];
+        if stream.read_exact(&mut body).is_ok() {
+            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) {
+                let mut files_map = serde_json::Map::new();
+                if let Some(files) = v.get("files").and_then(|f| f.as_object()) {
+                    for (fid, meta) in files {
+                        let fname = meta
+                            .get("fileName")
+                            .and_then(|s| s.as_str())
+                            .unwrap_or("received.bin")
+                            .to_string();
+                        pending_names.insert(fid.clone(), fname);
+                        files_map.insert(
+                            fid.clone(),
+                            serde_json::Value::String(format!("tok-{fid}")),
+                        );
+                    }
+                }
+                let resp_json = serde_json::json!({
+                    "sessionId": "glint-session",
+                    "files": files_map
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_json.len(),
+                    resp_json
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        }
+        return;
+    }
+
+    if method == "POST" && path_and_q.starts_with("/api/localsend/v2/upload") {
+        let file_id = query_param(path_and_q, "fileId").unwrap_or_else(|| "file".to_string());
+        let raw_name = pending_names
+            .remove(&file_id)
+            .unwrap_or_else(|| format!("{file_id}.bin"));
+        let safe_name: String = raw_name
+            .chars()
+            .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+            .collect();
+        let save_dir = downloads_glint_dir();
+        let _ = std::fs::create_dir_all(&save_dir);
+        let dest = save_dir.join(if safe_name.is_empty() {
+            "received.bin"
+        } else {
+            &safe_name
+        });
+
+        if let Ok(mut out_file) = std::fs::File::create(&dest) {
+            let mut remaining = content_len;
+            let mut buf = [0u8; 32 * 1024];
+            let mut received = 0usize;
+            while remaining > 0 {
+                let to_read = remaining.min(buf.len());
+                match stream.read(&mut buf[..to_read]) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let _ = out_file.write_all(&buf[..n]);
+                        remaining -= n;
+                        received += n;
+                        if let Ok(mut g) = shared.lock() {
+                            g.progress = Some(
+                                (received as f32 / content_len.max(1) as f32).clamp(0.0, 1.0),
+                            );
+                            g.label = format!("接收 {}", safe_name);
+                        }
+                    }
+                }
+            }
+            if let Ok(mut g) = shared.lock() {
+                g.progress = None;
+                g.label.clear();
+                g.received_files.push(StagedFile {
+                    name: safe_name,
+                    path: dest,
+                    size_bytes: received as u64,
+                });
+            }
+        }
+        let resp = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let _ = stream.write_all(resp.as_bytes());
+    }
+}
+
+fn query_param(path_and_q: &str, key: &str) -> Option<String> {
+    let q = path_and_q.split_once('?')?.1;
+    for pair in q.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn downloads_glint_dir() -> PathBuf {
+    if let Ok(home) = std::env::var("USERPROFILE") {
+        PathBuf::from(home).join("Downloads").join("Glint")
+    } else {
+        PathBuf::from("GlintDownloads")
     }
 }

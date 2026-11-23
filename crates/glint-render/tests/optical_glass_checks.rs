@@ -1,5 +1,5 @@
 use glint_core::{Color4, ThemeKind};
-use glint_render::glass::{GlassDrawParams, GlassPipeline};
+use glint_render::glass::{DropletOrbUniform, GlassDrawParams, GlassPipeline};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0,
 };
@@ -180,6 +180,7 @@ fn default_glass_params(w: u32, h: u32, tall: f32) -> GlassDrawParams {
         surface_bot: pal.surface_bottom,
         rim_color: pal.rim,
         ripples: [[0.0; 4]; 2],
+        orbs: [DropletOrbUniform::default(); 3],
     }
 }
 
@@ -333,6 +334,7 @@ fn solid_dark_and_light_themes_render_clean_surfaces() {
         surface_bot: dark_pal.surface_bottom,
         rim_color: dark_pal.rim,
         ripples: [[0.0; 4]; 2],
+        orbs: [DropletOrbUniform::default(); 3],
     };
     let dark = render_offscreen(w, h, None, &dark_params);
     let dc = px(&dark, w, w / 2, h / 2);
@@ -347,4 +349,90 @@ fn solid_dark_and_light_themes_render_clean_surfaces() {
     let light = render_offscreen(w, h, None, &light_params);
     let lc = px(&light, w, w / 2, h / 2);
     assert!(lc.0 > 220 && lc.3 > 235);
+}
+
+#[test]
+fn independent_spherical_agent_orbs_refract_with_rgb_dispersion_and_clear_gap() {
+    let (w, h) = (360, 120);
+    let mut stripes = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let v = if (x / 6) % 2 == 0 { 255u8 } else { 0u8 };
+            let i = ((y * w + x) * 4) as usize;
+            stripes[i] = v;
+            stripes[i + 1] = v;
+            stripes[i + 2] = v;
+            stripes[i + 3] = 255;
+        }
+    }
+    let pal = ThemeKind::Glass.palette();
+    let mut params = GlassDrawParams {
+        canvas_w_px: w as f32,
+        canvas_h_px: h as f32,
+        dpi_scale: 1.0,
+        tall_factor: 0.0,
+        time_sec: 0.0,
+        rect_left_px: 20.0,
+        rect_top_px: 40.0,
+        rect_w_px: 180.0,
+        rect_h_px: 34.0,
+        radius_top_px: 17.0,
+        radius_bot_px: 17.0,
+        refraction_mix: 1.0,
+        is_glass: true,
+        is_light: false,
+        shadow_opacity: 0.0,
+        surface_top: pal.surface_top,
+        surface_bot: pal.surface_bottom,
+        rim_color: pal.rim,
+        ripples: [[0.0; 4]; 2],
+        orbs: [DropletOrbUniform::default(); 3],
+    };
+    // Two independent circular orbs spaced 41px apart (radius 16.5 -> 8px clear gap)
+    params.orbs[0] = DropletOrbUniform {
+        cx_px: 225.0,
+        cy_px: 57.0,
+        radius_px: 16.5,
+        alpha: 1.0,
+        r: 0.35,
+        g: 0.65,
+        b: 1.0,
+        pulse: 0.5,
+    };
+    params.orbs[1] = DropletOrbUniform {
+        cx_px: 266.0,
+        cy_px: 57.0,
+        radius_px: 16.5,
+        alpha: 1.0,
+        r: 0.60,
+        g: 0.85,
+        b: 0.68,
+        pulse: 0.5,
+    };
+    let out = render_offscreen(w, h, Some(&stripes), &params);
+
+    // Center of both orbs must be rendered
+    assert!(px(&out, w, 225, 57).3 > 220);
+    assert!(px(&out, w, 266, 57).3 > 220);
+
+    // Midpoint gap between orb 0 and orb 1 (x = 245, y = 57) must NOT have solid stadium backing
+    assert!(
+        px(&out, w, 245, 57).3 < 65,
+        "independent orbs must stay separated without a solid stadium plate"
+    );
+
+    // Check real RGB chromatic dispersion inside orb 0's lower curved crystal hemisphere
+    let mut max_sep = 0i32;
+    for y in 57..73 {
+        for x in 210..240 {
+            let (r, _g, b, a) = px(&out, w, x, y);
+            if a > 200 {
+                max_sep = max_sep.max((r as i32 - b as i32).abs());
+            }
+        }
+    }
+    assert!(
+        max_sep >= 14,
+        "expected spherical RGB dispersion inside Agent droplet orb, got max |R-B| = {max_sep}"
+    );
 }

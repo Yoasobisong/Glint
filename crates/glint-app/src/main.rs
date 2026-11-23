@@ -16,8 +16,8 @@ use glint_platform::{
 };
 use glint_render::{GlassDrawParams, RenderContext};
 use glint_ui::{
-    UiAction, UiViewState, compute_layout, draw_island_ui, hit_test_click, hit_test_drag,
-    hit_test_point,
+    UiAction, UiViewState, compute_layout, compute_orb_uniforms, draw_island_ui, handle_wheel,
+    hit_test_click, hit_test_drag, hit_test_point,
 };
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::WindowsAndMessaging::{MsgWaitForMultipleObjects, QS_ALLINPUT};
@@ -54,7 +54,7 @@ fn main() {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
 
-    log_line("=== Glint startup (Full M0-M5) ===");
+    log_line("=== Glint startup (Full Parity Edition) ===");
     if let Err(err) = run_app() {
         log_line(&format!("FATAL run_app error: {err:?}"));
     }
@@ -83,6 +83,17 @@ fn spawn_bg_scan(
     });
 }
 
+fn refresh_controls_snapshot(
+    audio: &mut AudioBackend,
+    controls: &mut SystemControls,
+    data: &mut AppSnapshot,
+) {
+    let (vol, muted) = audio.get_volume();
+    let (mic_muted, mic_avail) = audio.get_mic_muted();
+    let out_name = audio.output_device_name().to_string();
+    data.controls = controls.snapshot(vol, muted, mic_muted, mic_avail, &out_name);
+}
+
 fn run_app() -> windows::core::Result<()> {
     let config_path = GlintConfig::default_path();
     let mut config = GlintConfig::load_or_default(&config_path);
@@ -90,7 +101,7 @@ fn run_app() -> windows::core::Result<()> {
     let mut host = WindowHost::create(
         IslandState::MAX_CANVAS_WIDTH,
         IslandState::MAX_CANVAS_HEIGHT,
-        config.top_margin_dip,
+        config.effective_top_margin(),
     )?;
     register_global_hotkeys(host.hwnd());
     let _drag_watcher = DragWatcher::install(host.hwnd());
@@ -113,10 +124,12 @@ fn run_app() -> windows::core::Result<()> {
         config.expanded_refraction,
         config.music_page_enabled,
     );
+    state.hover_to_expand = config.hover_to_expand;
+    state.notch_mode = config.notch_mode;
+
     let mut ui = UiViewState::default();
     let mut settings_win: Option<SettingsWindow> = None;
 
-    // Native platform backends
     let mut audio_backend = AudioBackend::new();
     let mut controls_backend = SystemControls::default();
     let mut monitor_backend = HardwareMonitor::new();
@@ -132,8 +145,7 @@ fn run_app() -> windows::core::Result<()> {
         monitor: monitor_backend.sample(false),
         ..Default::default()
     };
-    let (vol, muted) = audio_backend.get_volume();
-    data.controls = controls_backend.snapshot(vol, muted);
+    refresh_controls_snapshot(&mut audio_backend, &mut controls_backend, &mut data);
     data.hub.localsend_alias = localsend_backend.alias().to_string();
     data.hub.localsend_port = localsend_backend.port();
 
@@ -146,6 +158,7 @@ fn run_app() -> windows::core::Result<()> {
     let mut events = Vec::with_capacity(24);
     let mut dirty = true;
     let mut animating = true;
+    let mut was_expanded = false;
     let mut hidden_for_fullscreen = false;
     let mut startup_trimmed = false;
     let mut running = true;
@@ -263,7 +276,6 @@ fn run_app() -> windows::core::Result<()> {
                             TrayAction::ToggleExpand => {
                                 let next = !state.expanded;
                                 state.set_expanded(next);
-                                host.set_outside_click_watch(next);
                             }
                             TrayAction::SetTheme(t) => {
                                 state.theme = t;
@@ -299,12 +311,10 @@ fn run_app() -> windows::core::Result<()> {
                 PlatformEvent::TrayLeftClick => {
                     let next = !state.expanded;
                     state.set_expanded(next);
-                    host.set_outside_click_watch(next);
                     dirty = true;
                 }
                 PlatformEvent::MouseWheel { delta_steps } => {
-                    state.step_page_wheel(delta_steps as isize);
-                    host.set_outside_click_watch(state.expanded);
+                    handle_wheel(&mut state, &data, &mut ui, delta_steps);
                     dirty = true;
                 }
                 PlatformEvent::DroppedFiles(paths) => {
@@ -323,22 +333,19 @@ fn run_app() -> windows::core::Result<()> {
                             },
                         );
                     }
-                    data.hub.files.truncate(20);
+                    data.hub.files.truncate(24);
                     state.set_expanded(true);
                     state.switch_page(PageKind::Hub, false);
-                    host.set_outside_click_watch(true);
                     dirty = true;
                 }
                 PlatformEvent::Hotkey(id) => {
                     if id == HOTKEY_TOGGLE_ISLAND {
                         let next = !state.expanded;
                         state.set_expanded(next);
-                        host.set_outside_click_watch(next);
                         dirty = true;
                     } else if id == HOTKEY_ASSISTANT_QUICK {
                         state.set_expanded(true);
                         state.switch_page(PageKind::Assistant, false);
-                        host.set_outside_click_watch(true);
                         dirty = true;
                     }
                 }
@@ -347,15 +354,12 @@ fn run_app() -> windows::core::Result<()> {
                         dirty = true;
                     } else if state.expanded {
                         state.set_expanded(false);
-                        host.set_outside_click_watch(false);
                         dirty = true;
                     }
                 }
                 PlatformEvent::OutsideClick => {
                     if state.expanded && settings_win.is_none() {
                         state.set_expanded(false);
-                        host.set_outside_click_watch(false);
-                        trim_working_set();
                         dirty = true;
                     }
                 }
@@ -370,11 +374,16 @@ fn run_app() -> windows::core::Result<()> {
                     config = GlintConfig::load_or_default(&config_path);
                     state.theme = config.theme;
                     state.expanded_refraction = config.expanded_refraction;
+                    state.hover_to_expand = config.hover_to_expand;
+                    state.notch_mode = config.notch_mode;
                     state.set_music_page_enabled(config.music_page_enabled);
+                    host.set_top_margin(config.effective_top_margin());
+                    renderer.invalidate_backdrop();
                     dirty = true;
                 }
                 PlatformEvent::SettingsClosed => {
                     settings_win = None;
+                    trim_working_set();
                 }
                 PlatformEvent::DpiOrDisplayChanged => {
                     let resized = host.refresh_monitor_placement();
@@ -396,7 +405,21 @@ fn run_app() -> windows::core::Result<()> {
         let dt = now.duration_since(last_tick).as_secs_f32();
         last_tick = now;
 
-        // Poll real WASAPI audio levels (~30Hz when sound active or collapsed, 4Hz when silent)
+        // BrimDeck-style hover-to-expand & leave-to-collapse
+        let hold_open = ui.dragging_slider.is_some() || settings_win.is_some();
+        let hover_pending = state.step_hover_auto(dt, hold_open);
+        if state.expanded != was_expanded {
+            was_expanded = state.expanded;
+            host.set_outside_click_watch(state.expanded);
+            if state.expanded {
+                refresh_controls_snapshot(&mut audio_backend, &mut controls_backend, &mut data);
+            } else {
+                trim_working_set();
+            }
+            dirty = true;
+        }
+
+        // Poll real WASAPI audio levels + SMTC metadata
         let audio_interval = if state.audio_active || !state.expanded {
             Duration::from_millis(33)
         } else {
@@ -410,7 +433,7 @@ fn run_app() -> windows::core::Result<()> {
             data.audio = snap;
         }
 
-        // 1-second lightweight telemetry tick (clock, clipboard sequence check, monitor, LocalSend, fullscreen check)
+        // 1-second lightweight telemetry tick
         if now.duration_since(last_1s_poll) >= Duration::from_secs(1) {
             last_1s_poll = now;
             let clock = local_clock_hhmm();
@@ -425,7 +448,18 @@ fn run_app() -> windows::core::Result<()> {
             localsend_backend.poll();
             if localsend_backend.is_active() {
                 data.hub.localsend_peers = localsend_backend.peers();
-                if state.expanded && state.current_page == PageKind::Hub {
+                let (prog, lbl) = localsend_backend.transfer_status();
+                data.hub.transfer_progress = prog;
+                data.hub.transfer_label = lbl;
+                let recvd = localsend_backend.take_received_files();
+                if !recvd.is_empty() {
+                    for f in recvd {
+                        data.hub.files.insert(0, f);
+                    }
+                    data.hub.files.truncate(24);
+                    dirty = true;
+                }
+                if prog.is_some() || (state.expanded && state.current_page == PageKind::Hub) {
                     dirty = true;
                 }
             }
@@ -433,8 +467,7 @@ fn run_app() -> windows::core::Result<()> {
             let need_procs = state.expanded && state.current_page == PageKind::Monitor;
             data.monitor = monitor_backend.sample(need_procs);
             if state.expanded && state.current_page == PageKind::Controls {
-                let (v, m) = audio_backend.get_volume();
-                data.controls = controls_backend.snapshot(v, m);
+                refresh_controls_snapshot(&mut audio_backend, &mut controls_backend, &mut data);
             }
             if state.expanded || !hidden_for_fullscreen {
                 dirty = true;
@@ -452,7 +485,6 @@ fn run_app() -> windows::core::Result<()> {
             }
         }
 
-        // 5-second background Agent watcher (non-blocking thread)
         if !startup_trimmed && start_time.elapsed() >= Duration::from_secs(3) {
             startup_trimmed = true;
             trim_working_set();
@@ -463,7 +495,6 @@ fn run_app() -> windows::core::Result<()> {
             spawn_bg_scan(Arc::clone(&agents_bg), Arc::clone(&usage_bg), scan_usage);
         }
 
-        // Harvest completed background Agent / AI Usage results
         if let Ok(mut guard) = agents_bg.try_lock() {
             if let Some(a) = guard.take() {
                 data.agents = a;
@@ -478,7 +509,10 @@ fn run_app() -> windows::core::Result<()> {
         }
 
         let was_animating = animating;
-        let fast_motion = state.tick(dt) | ui.tick(dt);
+        let fast_motion = state.tick(dt)
+            | ui.tick(dt)
+            | hover_pending
+            | (!state.expanded && data.hub.transfer_progress.is_some());
         let ambient_orb = data.agents.active_count() > 0
             && (!state.expanded || state.current_page == PageKind::Agents);
         animating = fast_motion;
@@ -513,13 +547,15 @@ fn run_app() -> windows::core::Result<()> {
             let (cw, ch) = host.pixel_size();
             let pal = state.theme.palette();
             let m = state.metrics();
+            let t_now = start_time.elapsed().as_secs_f32();
+            let orb_uniforms = compute_orb_uniforms(&state, &data, s, t_now);
 
             let glass_params = GlassDrawParams {
                 canvas_w_px: cw as f32,
                 canvas_h_px: ch as f32,
                 dpi_scale: s,
                 tall_factor: m.tall_factor,
-                time_sec: start_time.elapsed().as_secs_f32(),
+                time_sec: t_now,
                 rect_left_px: layout.island.x * s,
                 rect_top_px: layout.island.y * s,
                 rect_w_px: layout.island.w * s,
@@ -534,17 +570,16 @@ fn run_app() -> windows::core::Result<()> {
                 surface_bot: pal.surface_bottom,
                 rim_color: pal.rim,
                 ripples: state.ripple_uniforms(),
+                orbs: orb_uniforms,
             };
 
             let wave_color = config.wave_color();
-            let t_now = start_time.elapsed().as_secs_f32();
             let _ = renderer.render_frame(&glass_params, |factory, d2d, painter| {
                 draw_island_ui(factory, d2d, painter, &state, &data, &ui, wave_color, t_now);
             });
         }
 
         let wait_ms = if fast_motion {
-            // Pace to ~60Hz floor even if DXGI Present(1,0) returns immediately while occluded
             12
         } else if hidden_for_fullscreen {
             500
@@ -589,12 +624,9 @@ fn apply_action(
         UiAction::ExpandFromPill { u, v } => {
             state.trigger_click_ripple(u, v);
             state.set_expanded(true);
-            host.set_outside_click_watch(true);
-            let (vol, muted) = audio.get_volume();
-            data.controls = controls.snapshot(vol, muted);
+            refresh_controls_snapshot(audio, controls, data);
         }
         UiAction::SwitchPage(page) => {
-            // Strictly ZERO click ripple on page switch!
             state.switch_page(page, false);
             if page == PageKind::Usage {
                 spawn_bg_scan(Arc::clone(agents_bg), Arc::clone(usage_bg), true);
@@ -603,7 +635,6 @@ fn apply_action(
         UiAction::OpenAgentsFromOrb => {
             state.set_expanded(true);
             state.switch_page(PageKind::Agents, false);
-            host.set_outside_click_watch(true);
         }
         UiAction::CycleTheme => {
             config.theme = state.cycle_theme();
@@ -616,12 +647,10 @@ fn apply_action(
         }
         UiAction::RefreshAll => {
             spawn_bg_scan(Arc::clone(agents_bg), Arc::clone(usage_bg), true);
-            let (vol, muted) = audio.get_volume();
-            data.controls = controls.snapshot(vol, muted);
+            refresh_controls_snapshot(audio, controls, data);
         }
         UiAction::Collapse => {
             state.set_expanded(false);
-            host.set_outside_click_watch(false);
         }
         UiAction::RippleOnly { u, v } => {
             state.trigger_click_ripple(u, v);
@@ -630,25 +659,25 @@ fn apply_action(
         // Control Center
         UiAction::ToggleDarkMode => {
             controls.toggle_dark_mode();
-            let (vol, muted) = audio.get_volume();
-            data.controls = controls.snapshot(vol, muted);
+            refresh_controls_snapshot(audio, controls, data);
         }
         UiAction::ToggleKeepAwake => {
             controls.toggle_keep_awake();
-            let (vol, muted) = audio.get_volume();
-            data.controls = controls.snapshot(vol, muted);
+            refresh_controls_snapshot(audio, controls, data);
+        }
+        UiAction::ToggleMicMute => {
+            audio.toggle_mic_mute();
+            refresh_controls_snapshot(audio, controls, data);
         }
         UiAction::CyclePowerPlan => {
             controls.cycle_power_plan();
-            let (vol, muted) = audio.get_volume();
-            data.controls = controls.snapshot(vol, muted);
+            refresh_controls_snapshot(audio, controls, data);
         }
         UiAction::OpenWifiSettings => SystemControls::open_uri("ms-settings:network-wifi"),
         UiAction::OpenBluetoothSettings => SystemControls::open_uri("ms-settings:bluetooth"),
         UiAction::ToggleMute => {
             audio.toggle_mute();
-            let (vol, muted) = audio.get_volume();
-            data.controls = controls.snapshot(vol, muted);
+            refresh_controls_snapshot(audio, controls, data);
         }
         UiAction::SetVolume(pct) => {
             audio.set_volume(pct);
@@ -669,8 +698,12 @@ fn apply_action(
                 ui.process_sort = ProcessSort::Memory;
             }
         }
+        UiAction::SelectGpu(idx) => {
+            ui.selected_gpu_idx = idx;
+        }
         UiAction::SetProcessSort(sort) => {
             ui.process_sort = sort;
+            ui.proc_scroll = 0;
         }
         UiAction::SelectProcess(pid) => {
             if ui.selected_proc_pid == Some(pid) {
@@ -679,6 +712,15 @@ fn apply_action(
             } else {
                 ui.selected_proc_pid = Some(pid);
                 ui.confirm_kill_pid = None;
+            }
+        }
+        UiAction::OpenProcessFolder(pid) => {
+            let list = match ui.process_sort {
+                ProcessSort::Cpu => &data.monitor.top_cpu_procs,
+                ProcessSort::Memory => &data.monitor.top_mem_procs,
+            };
+            if let Some(p) = list.iter().find(|p| p.pid == pid) {
+                HardwareMonitor::open_process_location(&p.exe_path);
             }
         }
         UiAction::KillProcess(pid) => {
@@ -691,6 +733,14 @@ fn apply_action(
             }
         }
 
+        // Usage
+        UiAction::CycleUsagePeriod => {
+            ui.usage_period = ui.usage_period.next();
+        }
+        UiAction::SelectUsageDetail(idx) => {
+            ui.usage_detail_idx = idx;
+        }
+
         // Transfer Hub
         UiAction::CopyClip(idx) => {
             if let Some(id) = data.hub.clips.get(idx).map(|c| c.id) {
@@ -700,9 +750,19 @@ fn apply_action(
                 }
             }
         }
+        UiAction::PinClip(idx) => {
+            if clipboard.toggle_pin(idx) {
+                data.hub.clips = clipboard.items().to_vec();
+            }
+        }
+        UiAction::DeleteClip(idx) => {
+            if clipboard.remove(idx) {
+                data.hub.clips = clipboard.items().to_vec();
+            }
+        }
         UiAction::ClearClips => {
             clipboard.clear();
-            data.hub.clips.clear();
+            data.hub.clips = clipboard.items().to_vec();
         }
         UiAction::ToggleLocalSend => {
             let next = !localsend.is_active();
@@ -710,8 +770,15 @@ fn apply_action(
             data.hub.localsend_active = localsend.is_active();
             data.hub.localsend_peers = localsend.peers();
         }
-        UiAction::ClearStagedFiles => {
-            data.hub.files.clear();
+        UiAction::OpenStagedFile(idx) => {
+            if let Some(f) = data.hub.files.get(idx) {
+                LocalSendDiscovery::open_file(&f.path);
+            }
+        }
+        UiAction::RemoveStagedFile(idx) => {
+            if idx < data.hub.files.len() {
+                data.hub.files.remove(idx);
+            }
         }
 
         // Music

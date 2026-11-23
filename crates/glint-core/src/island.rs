@@ -121,6 +121,9 @@ pub struct IslandState {
     pub refraction_mix: f32,
     pub drag_suspended: bool,
     pub expanded_refraction: bool,
+    pub hover_to_expand: bool,
+    hover_dwell_sec: f32,
+    leave_grace_sec: f32,
 
     pub audio_active: bool,
     pub audio_levels: [f32; 6],
@@ -158,6 +161,9 @@ impl IslandState {
             refraction_mix: if theme.is_glass() { 1.0 } else { 0.0 },
             drag_suspended: false,
             expanded_refraction,
+            hover_to_expand: true,
+            hover_dwell_sec: 0.0,
+            leave_grace_sec: 0.0,
             audio_active: false,
             audio_levels: [0.0; 6],
             demo_audio_active: false,
@@ -217,6 +223,8 @@ impl IslandState {
     }
 
     pub fn set_expanded(&mut self, expanded: bool) {
+        self.hover_dwell_sec = 0.0;
+        self.leave_grace_sec = 0.0;
         if self.expanded == expanded {
             return;
         }
@@ -229,9 +237,42 @@ impl IslandState {
             return;
         }
         self.hovered = hovered;
+        if hovered {
+            self.leave_grace_sec = 0.0;
+        } else {
+            self.hover_dwell_sec = 0.0;
+        }
         if !self.expanded {
             self.sync_geometry_targets();
         }
+    }
+
+    /// BrimDeck-style hover dwell (140 ms to expand) & leave grace (300 ms to collapse).
+    /// Pass `hold = true` while dragging sliders or while Settings window is open.
+    pub fn step_hover_auto(&mut self, dt_sec: f32, hold: bool) -> bool {
+        if !self.hover_to_expand || hold {
+            self.hover_dwell_sec = 0.0;
+            self.leave_grace_sec = 0.0;
+            return false;
+        }
+        let dt = dt_sec.clamp(0.0, 0.05);
+        if !self.expanded && self.hovered {
+            self.hover_dwell_sec += dt;
+            if self.hover_dwell_sec >= 0.14 {
+                self.set_expanded(true);
+            }
+            return true;
+        }
+        if self.expanded && !self.hovered {
+            self.leave_grace_sec += dt;
+            if self.leave_grace_sec >= 0.30 {
+                self.set_expanded(false);
+            }
+            return true;
+        }
+        self.hover_dwell_sec = 0.0;
+        self.leave_grace_sec = 0.0;
+        false
     }
 
     /// Switches active page smoothly WITHOUT triggering any click ripple.

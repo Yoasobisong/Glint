@@ -1,41 +1,85 @@
 use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use glint_core::{ControlSnapshot, DeviceBattery, PowerPlan};
-use windows::Win32::Foundation::HWND;
+use windows::Networking::Connectivity::NetworkInformation;
+use windows::Win32::Devices::DeviceAndDriverInstallation::{
+    DIGCF_ALLCLASSES, DIGCF_PRESENT, SP_DEVINFO_DATA, SetupDiDestroyDeviceInfoList,
+    SetupDiEnumDeviceInfo, SetupDiGetClassDevsW, SetupDiGetDevicePropertyW,
+};
+use windows::Win32::Devices::Display::{
+    DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
+    GetPhysicalMonitorsFromHMONITOR, PHYSICAL_MONITOR, SetMonitorBrightness,
+};
+use windows::Win32::Devices::Properties::{
+    DEVPKEY_Device_FriendlyName, DEVPROPKEY, DEVPROPTYPE,
+};
+use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Power::{
     ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, GetSystemPowerStatus,
     SYSTEM_POWER_STATUS, SetThreadExecutionState,
 };
 use windows::Win32::System::Registry::{
-    HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_SZ, RegCloseKey, RegOpenKeyExW,
-    RegQueryValueExW, RegSetValueExW, RegDeleteValueW,
+    HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_SZ, RegCloseKey, RegDeleteValueW,
+    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{PCWSTR, w};
+use windows::core::{GUID, PCWSTR, w};
 
 const PERSONALIZE_KEY: PCWSTR =
     w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 
+#[derive(Default, Clone)]
+struct AsyncDeviceInfo {
+    wifi_name: String,
+    wifi_connected: bool,
+    bt_batteries: Vec<DeviceBattery>,
+}
+
 pub struct SystemControls {
     keep_awake: bool,
     power_plan: PowerPlan,
     brightness: u8,
+    brightness_supported: bool,
+    async_info: Arc<Mutex<AsyncDeviceInfo>>,
+    last_async_poll: Instant,
 }
 
 impl Default for SystemControls {
     fn default() -> Self {
+        let async_info = Arc::new(Mutex::new(AsyncDeviceInfo::default()));
+        spawn_device_poll(Arc::clone(&async_info));
+        let (bri, bri_ok) = read_ddc_brightness().unwrap_or((80, false));
         Self {
             keep_awake: false,
             power_plan: PowerPlan::Balanced,
-            brightness: 80,
+            brightness: bri,
+            brightness_supported: bri_ok,
+            async_info,
+            last_async_poll: Instant::now(),
         }
     }
 }
 
 impl SystemControls {
-    pub fn snapshot(&self, volume_percent: u8, volume_muted: bool) -> ControlSnapshot {
+    pub fn snapshot(
+        &mut self,
+        volume_percent: u8,
+        volume_muted: bool,
+        mic_muted: bool,
+        mic_available: bool,
+        audio_output: &str,
+    ) -> ControlSnapshot {
+        if self.last_async_poll.elapsed() >= Duration::from_secs(12) {
+            self.last_async_poll = Instant::now();
+            spawn_device_poll(Arc::clone(&self.async_info));
+        }
+
         let mut batteries = Vec::new();
         unsafe {
             let mut st = SYSTEM_POWER_STATUS::default();
@@ -53,18 +97,35 @@ impl SystemControls {
             }
         }
 
+        let info = self
+            .async_info
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        for bt in info.bt_batteries {
+            if batteries.len() < 4 {
+                batteries.push(bt);
+            }
+        }
+
         ControlSnapshot {
             volume_percent,
             volume_muted,
             brightness_percent: self.brightness,
-            brightness_supported: true,
+            brightness_supported: self.brightness_supported,
             dark_mode_on: read_windows_dark_mode(),
             keep_awake: self.keep_awake,
-            mic_muted: false,
-            wifi_label: "网络设置".to_string(),
+            mic_muted,
+            mic_available,
+            wifi_label: if !info.wifi_name.is_empty() {
+                info.wifi_name
+            } else {
+                "网络设置".to_string()
+            },
+            wifi_connected: info.wifi_connected,
             bluetooth_on: true,
             power_plan: self.power_plan,
-            audio_output: "默认音频输出".to_string(),
+            audio_output: audio_output.to_string(),
             batteries,
         }
     }
@@ -77,7 +138,8 @@ impl SystemControls {
             if RegOpenKeyExW(HKEY_CURRENT_USER, PERSONALIZE_KEY, 0, KEY_WRITE, &mut hkey).is_ok() {
                 let bytes = next_light.to_le_bytes();
                 let _ = RegSetValueExW(hkey, w!("AppsUseLightTheme"), 0, REG_DWORD, Some(&bytes));
-                let _ = RegSetValueExW(hkey, w!("SystemUsesLightTheme"), 0, REG_DWORD, Some(&bytes));
+                let _ =
+                    RegSetValueExW(hkey, w!("SystemUsesLightTheme"), 0, REG_DWORD, Some(&bytes));
                 let _ = RegCloseKey(hkey);
             }
         }
@@ -101,14 +163,15 @@ impl SystemControls {
     pub fn set_brightness(&mut self, percent: u8) {
         self.brightness = percent.min(100);
         let pct = self.brightness;
-        // Non-blocking WMI brightness update (works on laptops without stalling UI)
         std::thread::spawn(move || {
-            let cmd = format!(
-                "(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods).WmiSetBrightness(1,{pct})"
-            );
-            let _ = Command::new("powershell")
-                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &cmd])
-                .spawn();
+            if !write_ddc_brightness(pct) {
+                let cmd = format!(
+                    "(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods).WmiSetBrightness(1,{pct})"
+                );
+                let _ = Command::new("powershell")
+                    .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &cmd])
+                    .spawn();
+            }
         });
     }
 
@@ -165,10 +228,8 @@ impl SystemControls {
                     let quoted = format!("\"{}\"", exe.display());
                     let mut wide: Vec<u16> = quoted.encode_utf16().collect();
                     wide.push(0);
-                    let bytes = std::slice::from_raw_parts(
-                        wide.as_ptr() as *const u8,
-                        wide.len() * 2,
-                    );
+                    let bytes =
+                        std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
                     let _ = RegSetValueExW(hkey, w!("Glint"), 0, REG_SZ, Some(bytes));
                 }
             } else {
@@ -176,6 +237,176 @@ impl SystemControls {
             }
             let _ = RegCloseKey(hkey);
         }
+    }
+}
+
+fn spawn_device_poll(slot: Arc<Mutex<AsyncDeviceInfo>>) {
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let (wifi_name, wifi_connected) = read_wifi_profile();
+        let bt_batteries = read_bluetooth_batteries();
+        if let Ok(mut g) = slot.lock() {
+            g.wifi_name = wifi_name;
+            g.wifi_connected = wifi_connected;
+            g.bt_batteries = bt_batteries;
+        }
+        unsafe {
+            CoUninitialize();
+        }
+    });
+}
+
+fn read_wifi_profile() -> (String, bool) {
+    if let Ok(profile) = NetworkInformation::GetInternetConnectionProfile() {
+        if let Ok(name) = profile.ProfileName() {
+            let s = name.to_string();
+            if !s.is_empty() {
+                return (s.chars().take(12).collect(), true);
+            }
+        }
+        return ("已联网".to_string(), true);
+    }
+    ("未连接".to_string(), false)
+}
+
+/// Queries live connected Windows Bluetooth PnP device nodes for `DEVPKEY_Bluetooth_Battery`
+/// (`{104EA319-6EE2-4701-BD47-8DDBF425BBE5}, pid 2`) directly via Win32 SetupAPI (<1 ms, zero WinRT overhead).
+fn read_bluetooth_batteries() -> Vec<DeviceBattery> {
+    const DEVPKEY_BLUETOOTH_BATTERY: DEVPROPKEY = DEVPROPKEY {
+        fmtid: GUID::from_u128(0x104ea319_6ee2_4701_bd47_8ddbf425bbe5),
+        pid: 2,
+    };
+
+    let mut out = Vec::new();
+    for enumerator in [w!("BTHENUM"), w!("BTHLE"), w!("BTHLEDevice")] {
+        unsafe {
+            let Ok(hdev) = SetupDiGetClassDevsW(
+                None,
+                enumerator,
+                HWND::default(),
+                DIGCF_ALLCLASSES | DIGCF_PRESENT,
+            ) else {
+                continue;
+            };
+            let mut idx = 0u32;
+            loop {
+                let mut dev_info = SP_DEVINFO_DATA {
+                    cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
+                    ..Default::default()
+                };
+                if SetupDiEnumDeviceInfo(hdev, idx, &mut dev_info).is_err() {
+                    break;
+                }
+                idx += 1;
+
+                let mut prop_type = DEVPROPTYPE::default();
+                let mut bat_buf = [0u8; 4];
+                let mut req = 0u32;
+                if SetupDiGetDevicePropertyW(
+                    hdev,
+                    &dev_info,
+                    &DEVPKEY_BLUETOOTH_BATTERY,
+                    &mut prop_type,
+                    Some(&mut bat_buf),
+                    Some(&mut req),
+                    0,
+                )
+                .is_err()
+                {
+                    continue;
+                }
+                let pct = bat_buf[0];
+                if pct > 100 {
+                    continue;
+                }
+
+                let mut name_buf = [0u8; 256];
+                let mut name_req = 0u32;
+                let mut name_type = DEVPROPTYPE::default();
+                let name = if SetupDiGetDevicePropertyW(
+                    hdev,
+                    &dev_info,
+                    &DEVPKEY_Device_FriendlyName,
+                    &mut name_type,
+                    Some(&mut name_buf),
+                    Some(&mut name_req),
+                    0,
+                )
+                .is_ok()
+                    && name_req >= 2
+                {
+                    let u16_len = (name_req as usize / 2).min(name_buf.len() / 2);
+                    let wide =
+                        std::slice::from_raw_parts(name_buf.as_ptr() as *const u16, u16_len);
+                    let end = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
+                    String::from_utf16_lossy(&wide[..end]).trim().to_string()
+                } else {
+                    "蓝牙设备".to_string()
+                };
+                let short: String = name.chars().take(14).collect();
+                if !out.iter().any(|b: &DeviceBattery| b.name == short) {
+                    out.push(DeviceBattery {
+                        name: short,
+                        percent: pct,
+                        charging: false,
+                        kind_label: "蓝牙".to_string(),
+                    });
+                }
+            }
+            let _ = SetupDiDestroyDeviceInfoList(hdev);
+        }
+    }
+    out
+}
+
+fn read_ddc_brightness() -> Option<(u8, bool)> {
+    unsafe {
+        let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut count = 0u32;
+        if GetNumberOfPhysicalMonitorsFromHMONITOR(hmon, &mut count).is_err() || count == 0 {
+            return None;
+        }
+        let mut mons = vec![PHYSICAL_MONITOR::default(); count as usize];
+        if GetPhysicalMonitorsFromHMONITOR(hmon, &mut mons).is_err() {
+            return None;
+        }
+        let (mut min, mut cur, mut max) = (0u32, 0u32, 100u32);
+        let ok = GetMonitorBrightness(mons[0].hPhysicalMonitor, &mut min, &mut cur, &mut max) != 0;
+        let _ = DestroyPhysicalMonitors(&mons);
+        if ok && max > min {
+            let pct = ((cur.saturating_sub(min)) as f32 / (max - min) as f32 * 100.0)
+                .round()
+                .clamp(0.0, 100.0) as u8;
+            Some((pct, true))
+        } else {
+            None
+        }
+    }
+}
+
+fn write_ddc_brightness(percent: u8) -> bool {
+    unsafe {
+        let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut count = 0u32;
+        if GetNumberOfPhysicalMonitorsFromHMONITOR(hmon, &mut count).is_err() || count == 0 {
+            return false;
+        }
+        let mut mons = vec![PHYSICAL_MONITOR::default(); count as usize];
+        if GetPhysicalMonitorsFromHMONITOR(hmon, &mut mons).is_err() {
+            return false;
+        }
+        let (mut min, mut cur, mut max) = (0u32, 0u32, 100u32);
+        let mut ok = false;
+        if GetMonitorBrightness(mons[0].hPhysicalMonitor, &mut min, &mut cur, &mut max) != 0
+            && max > min
+        {
+            let target = min + ((max - min) as f32 * (percent.min(100) as f32 / 100.0)).round() as u32;
+            ok = SetMonitorBrightness(mons[0].hPhysicalMonitor, target) != 0;
+        }
+        let _ = DestroyPhysicalMonitors(&mons);
+        ok
     }
 }
 

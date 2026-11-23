@@ -21,9 +21,12 @@ fn format_rate(kbps: f32) -> String {
     }
 }
 
-/// Renders BrimDeck's `monitor-redesign-v1.html` Hardware Monitor page:
-/// - Overview: responsive metric tiles (CPU / GPU / Memory / Network / Disk) + Dual-Column Process List + 28px inline footer
-/// - Detail: 104px live left nav rail + 60s interactive chart + CoreColumnsChart + Esc/Close back
+pub fn process_list_rect(area: RectDip) -> RectDip {
+    let gap = 8.0;
+    let left_w = (area.w * 0.59).floor();
+    RectDip::new(area.x + left_w + gap, area.y, area.w - left_w - gap, area.h)
+}
+
 pub fn draw(
     painter: &mut UiPainter<'_>,
     area: RectDip,
@@ -49,16 +52,11 @@ fn draw_overview(
 ) {
     let gap = 8.0;
     let left_w = (area.w * 0.59).floor();
-    let right_w = area.w - left_w - gap;
-
     let row_h = (area.h - gap * 2.0) / 3.0;
     let half_w = (left_w - gap) * 0.5;
 
     let tiles = [
-        (
-            MonitorDetailKind::Cpu,
-            RectDip::new(area.x, area.y, half_w, row_h),
-        ),
+        (MonitorDetailKind::Cpu, RectDip::new(area.x, area.y, half_w, row_h)),
         (
             MonitorDetailKind::Gpu,
             RectDip::new(area.x + half_w + gap, area.y, half_w, row_h),
@@ -137,30 +135,51 @@ fn draw_overview(
                 );
             }
             MonitorDetailKind::Gpu => {
+                let active_gpu = snap
+                    .gpus
+                    .get(ui.selected_gpu_idx)
+                    .or_else(|| snap.gpus.first());
+                let (util, vram_u, vram_t, hist, lbl) = if let Some(g) = active_gpu {
+                    (
+                        g.util_percent,
+                        g.vram_used_gb,
+                        g.vram_total_gb,
+                        g.history.as_slice(),
+                        g.short_name.as_str(),
+                    )
+                } else {
+                    (
+                        snap.gpu_percent,
+                        snap.gpu_vram_used_gb,
+                        snap.gpu_vram_total_gb,
+                        snap.gpu_history.as_slice(),
+                        "GPU",
+                    )
+                };
                 painter.draw_text(
-                    "GPU 显存",
+                    lbl,
                     r.x + 10.0,
                     r.y + 6.0,
-                    80.0,
+                    110.0,
                     16.0,
                     TextStyle::Caption,
                     palette.text_muted.with_alpha(palette.text_muted.a * alpha),
                 );
-                let vc = metric_color(snap.gpu_percent, palette);
+                let vc = metric_color(util, palette);
                 painter.draw_text(
-                    &format!("{:.1} GB", snap.gpu_vram_used_gb),
+                    &format!("{:.0}%", util),
                     r.x + 10.0,
                     r.y + 20.0,
-                    100.0,
+                    80.0,
                     24.0,
                     TextStyle::MetricMid,
                     vc.with_alpha(vc.a * alpha),
                 );
                 painter.draw_text(
-                    &format!("/{:.0}G", snap.gpu_vram_total_gb),
-                    r.x + r.w - 58.0,
+                    &format!("{:.1}/{:.0}G", vram_u, vram_t),
+                    r.x + r.w - 78.0,
                     r.y + 6.0,
-                    48.0,
+                    68.0,
                     16.0,
                     TextStyle::CaptionRight,
                     palette.text_muted.with_alpha(palette.text_muted.a * alpha),
@@ -170,7 +189,7 @@ fn draw_overview(
                     r.y + r.h - 32.0,
                     r.w - 20.0,
                     24.0,
-                    &snap.gpu_history,
+                    hist,
                     palette.codex.with_alpha(alpha),
                     0.18 * alpha,
                     1.4,
@@ -318,9 +337,7 @@ fn draw_overview(
         }
     }
 
-    // Right: Dual-column Process List (always shows BOTH CPU + Memory columns + 28px inline footer)
-    let list_r = RectDip::new(area.x + left_w + gap, area.y, right_w, area.h);
-    draw_dual_process_list(painter, list_r, snap, palette, ui, alpha);
+    draw_dual_process_list(painter, process_list_rect(area), snap, palette, ui, alpha);
 }
 
 fn draw_dual_process_list(
@@ -349,13 +366,12 @@ fn draw_dual_process_list(
         palette.card_border.with_alpha(palette.card_border.a * alpha),
     );
 
-    // Header row with clickable CPU / Memory sort headers
     let hdr_y = r.y + 6.0;
     painter.draw_text(
-        "进程",
+        "进程（滚轮翻页）",
         r.x + 10.0,
         hdr_y,
-        90.0,
+        110.0,
         18.0,
         TextStyle::Caption,
         palette.text_muted.with_alpha(palette.text_muted.a * alpha),
@@ -413,8 +429,9 @@ fn draw_dual_process_list(
     let rows_top = hdr_y + 24.0;
     let row_h = 26.0;
     let max_rows = (((r.y + r.h - footer_h) - rows_top) / row_h).floor().max(0.0) as usize;
+    let offset = ui.proc_scroll.min(procs.len().saturating_sub(max_rows));
 
-    for (i, proc_item) in procs.iter().take(max_rows).enumerate() {
+    for (i, proc_item) in procs.iter().skip(offset).take(max_rows).enumerate() {
         let ry = rows_top + i as f32 * row_h;
         let row_r = RectDip::new(r.x + 5.0, ry, r.w - 10.0, row_h - 2.0);
         let selected = ui.selected_proc_pid == Some(proc_item.pid);
@@ -472,7 +489,7 @@ fn draw_dual_process_list(
         );
     }
 
-    // Inline 28px bottom action footer when a process is selected
+    // Inline 28px bottom action footer: "打开位置" + "结束进程" -> "确认结束"
     if let Some(pid) = ui.selected_proc_pid {
         let fy = r.y + r.h - 28.0;
         painter.draw_line(
@@ -487,29 +504,49 @@ fn draw_dual_process_list(
             &format!("PID {pid}"),
             r.x + 10.0,
             fy + 2.0,
-            90.0,
+            78.0,
             24.0,
             TextStyle::Caption,
             palette.text_muted.with_alpha(palette.text_muted.a * alpha),
         );
-        let confirming = ui.confirm_kill_pid == Some(pid);
-        let btn = RectDip::new(r.x + r.w - 78.0, fy + 4.0, 70.0, 20.0);
+
+        let open_btn = RectDip::new(r.x + r.w - 148.0, fy + 4.0, 62.0, 20.0);
         painter.fill_round_rect(
-            btn.x,
-            btn.y,
-            btn.w,
-            btn.h,
+            open_btn.x,
+            open_btn.y,
+            open_btn.w,
+            open_btn.h,
+            6.0,
+            palette.pill_fill.with_alpha(palette.pill_fill.a * alpha),
+        );
+        painter.draw_text(
+            "打开位置",
+            open_btn.x,
+            open_btn.y,
+            open_btn.w,
+            open_btn.h,
+            TextStyle::CaptionCenter,
+            palette.text_primary.with_alpha(alpha),
+        );
+
+        let confirming = ui.confirm_kill_pid == Some(pid);
+        let kill_btn = RectDip::new(r.x + r.w - 78.0, fy + 4.0, 70.0, 20.0);
+        painter.fill_round_rect(
+            kill_btn.x,
+            kill_btn.y,
+            kill_btn.w,
+            kill_btn.h,
             6.0,
             palette
                 .critical
-                .with_alpha(if confirming { 0.45 } else { 0.22 } * alpha),
+                .with_alpha(if confirming { 0.48 } else { 0.22 } * alpha),
         );
         painter.draw_text(
             if confirming { "确认结束" } else { "结束进程" },
-            btn.x,
-            btn.y,
-            btn.w,
-            btn.h,
+            kill_btn.x,
+            kill_btn.y,
+            kill_btn.w,
+            kill_btn.h,
             TextStyle::CaptionCenter,
             palette.text_primary.with_alpha(alpha),
         );
@@ -529,7 +566,6 @@ fn draw_detail(
     let rail_w = 104.0;
     let card_r = RectDip::new(area.x + rail_w + gap, area.y, area.w - rail_w - gap, area.h);
 
-    // Left 104px live nav rail
     let item_h = (area.h - gap * 4.0) / 5.0;
     for (i, kind) in MonitorDetailKind::ALL.iter().enumerate() {
         let ir = RectDip::new(area.x, area.y + i as f32 * (item_h + gap), rail_w, item_h);
@@ -565,7 +601,7 @@ fn draw_detail(
         );
         let reading = match kind {
             MonitorDetailKind::Cpu => format!("{:.0}%", snap.cpu_percent),
-            MonitorDetailKind::Gpu => format!("{:.1}G", snap.gpu_vram_used_gb),
+            MonitorDetailKind::Gpu => format!("{:.0}%", snap.gpu_percent),
             MonitorDetailKind::Memory => format!("{:.0}%", snap.mem_percent),
             MonitorDetailKind::Network => format_rate(snap.net_down_kbps),
             MonitorDetailKind::Disk => snap
@@ -585,7 +621,6 @@ fn draw_detail(
         );
     }
 
-    // Right detail card
     painter.fill_round_rect(
         card_r.x,
         card_r.y,
@@ -604,25 +639,47 @@ fn draw_detail(
         palette.card_border.with_alpha(palette.card_border.a * alpha),
     );
 
+    let active_gpu = snap
+        .gpus
+        .get(ui.selected_gpu_idx)
+        .or_else(|| snap.gpus.first());
     let (title, big_val, meta) = match detail {
         MonitorDetailKind::Cpu => (
-            "CPU 处理器",
+            "CPU 处理器（真实每核采集）",
             format!("{:.1}%", snap.cpu_percent),
-            format!("{} 逻辑核心 · 60 秒趋势与单核柱图", snap.cpu_cores.len()),
+            format!("{} 逻辑核心 · 60 秒趋势与实时单核柱图", snap.cpu_cores.len()),
         ),
-        MonitorDetailKind::Gpu => (
-            "GPU 图形适配器",
-            format!("{:.2} / {:.1} GB", snap.gpu_vram_used_gb, snap.gpu_vram_total_gb),
-            snap.gpu_name.clone(),
-        ),
+        MonitorDetailKind::Gpu => {
+            if let Some(g) = active_gpu {
+                (
+                    "GPU 图形适配器（PDH 3D + DXGI 显存）",
+                    format!("{:.0}%  ·  {:.1}/{:.1} GB", g.util_percent, g.vram_used_gb, g.vram_total_gb),
+                    g.name.clone(),
+                )
+            } else {
+                (
+                    "GPU 图形适配器",
+                    format!("{:.0}%", snap.gpu_percent),
+                    snap.gpu_name.clone(),
+                )
+            }
+        }
         MonitorDetailKind::Memory => (
             "物理内存",
             format!("{:.1} / {:.1} GB", snap.mem_used_gb, snap.mem_total_gb),
-            format!("占用 {:.0}% · 可用 {:.1} GB", snap.mem_percent, (snap.mem_total_gb - snap.mem_used_gb).max(0.0)),
+            format!(
+                "占用 {:.0}% · 可用 {:.1} GB",
+                snap.mem_percent,
+                (snap.mem_total_gb - snap.mem_used_gb).max(0.0)
+            ),
         ),
         MonitorDetailKind::Network => (
             "网络吞吐",
-            format!("↓ {}  ↑ {}", format_rate(snap.net_down_kbps), format_rate(snap.net_up_kbps)),
+            format!(
+                "↓ {}  ↑ {}",
+                format_rate(snap.net_down_kbps),
+                format_rate(snap.net_up_kbps)
+            ),
             "60 秒双极吞吐波形（上方下载 / 下方上传）".to_string(),
         ),
         MonitorDetailKind::Disk => (
@@ -636,7 +693,7 @@ fn draw_detail(
         title,
         card_r.x + 14.0,
         card_r.y + 10.0,
-        180.0,
+        240.0,
         18.0,
         TextStyle::Caption,
         palette.text_muted.with_alpha(palette.text_muted.a * alpha),
@@ -660,7 +717,37 @@ fn draw_detail(
         palette.text_secondary.with_alpha(palette.text_secondary.a * alpha),
     );
 
-    // Back / Close button at top-right of detail card
+    // Multi-GPU segmented switcher when >1 hardware GPU is present
+    if detail == MonitorDetailKind::Gpu && snap.gpus.len() > 1 {
+        let sw_w = 88.0;
+        let base_x = card_r.x + card_r.w - 44.0 - snap.gpus.len().min(3) as f32 * (sw_w + 4.0);
+        for (idx, g) in snap.gpus.iter().take(3).enumerate() {
+            let sr = RectDip::new(base_x + idx as f32 * (sw_w + 4.0), card_r.y + 10.0, sw_w, 22.0);
+            let sel = idx == ui.selected_gpu_idx;
+            painter.fill_round_rect(
+                sr.x,
+                sr.y,
+                sr.w,
+                sr.h,
+                7.0,
+                if sel {
+                    palette.accent.with_alpha(0.32 * alpha)
+                } else {
+                    palette.pill_fill.with_alpha(palette.pill_fill.a * alpha)
+                },
+            );
+            painter.draw_text(
+                &g.short_name,
+                sr.x,
+                sr.y,
+                sr.w,
+                sr.h,
+                TextStyle::CaptionCenter,
+                palette.text_primary.with_alpha(alpha),
+            );
+        }
+    }
+
     let close_r = RectDip::new(card_r.x + card_r.w - 34.0, card_r.y + 10.0, 24.0, 24.0);
     painter.fill_round_rect(
         close_r.x,
@@ -685,7 +772,7 @@ fn draw_detail(
 
     match detail {
         MonitorDetailKind::Cpu => {
-            let trend_h = plot_h * 0.50;
+            let trend_h = plot_h * 0.48;
             painter.draw_sparkline(
                 plot_x,
                 plot_y,
@@ -709,12 +796,17 @@ fn draw_detail(
             );
         }
         MonitorDetailKind::Gpu => {
+            let (hist, pct) = if let Some(g) = active_gpu {
+                (g.history.as_slice(), g.util_percent)
+            } else {
+                (snap.gpu_history.as_slice(), snap.gpu_percent)
+            };
             painter.draw_sparkline(
                 plot_x,
                 plot_y,
                 plot_w,
                 plot_h - 24.0,
-                &snap.gpu_history,
+                hist,
                 palette.codex.with_alpha(alpha),
                 0.22 * alpha,
                 1.8,
@@ -731,7 +823,7 @@ fn draw_detail(
             painter.fill_round_rect(
                 plot_x,
                 by,
-                plot_w * (snap.gpu_percent / 100.0).clamp(0.02, 1.0),
+                plot_w * (pct / 100.0).clamp(0.02, 1.0),
                 8.0,
                 4.0,
                 palette.codex.with_alpha(0.92 * alpha),
@@ -783,7 +875,13 @@ fn draw_detail(
             for (i, d) in snap.disks.iter().take(5).enumerate() {
                 let dy = plot_y + i as f32 * 36.0;
                 painter.draw_text(
-                    &format!("{}  {:.1} GB / {:.1} GB ({:.0}%)", d.mount, d.used_gb, d.total_gb, d.used_fraction() * 100.0),
+                    &format!(
+                        "{}  {:.1} GB / {:.1} GB ({:.0}%)",
+                        d.mount,
+                        d.used_gb,
+                        d.total_gb,
+                        d.used_fraction() * 100.0
+                    ),
                     plot_x,
                     dy,
                     plot_w,
@@ -820,12 +918,22 @@ pub fn hit_test(
     ui: &UiViewState,
 ) -> UiAction {
     let gap = 8.0;
-    if ui.monitor_detail.is_some() {
+    if let Some(detail) = ui.monitor_detail {
         let rail_w = 104.0;
         let card_r = RectDip::new(area.x + rail_w + gap, area.y, area.w - rail_w - gap, area.h);
-        let close_r = RectDip::new(card_r.x + card_r.w - 34.0, card_r.y + 10.0, 24.0, 24.0);
-        if close_r.contains(x, y) {
+        if RectDip::new(card_r.x + card_r.w - 34.0, card_r.y + 10.0, 24.0, 24.0).contains(x, y) {
             return UiAction::SelectMonitorDetail(None);
+        }
+        if detail == MonitorDetailKind::Gpu && snap.gpus.len() > 1 {
+            let sw_w = 88.0;
+            let base_x = card_r.x + card_r.w - 44.0 - snap.gpus.len().min(3) as f32 * (sw_w + 4.0);
+            for idx in 0..snap.gpus.len().min(3) {
+                if RectDip::new(base_x + idx as f32 * (sw_w + 4.0), card_r.y + 10.0, sw_w, 22.0)
+                    .contains(x, y)
+                {
+                    return UiAction::SelectGpu(idx);
+                }
+            }
         }
         let item_h = (area.h - gap * 4.0) / 5.0;
         for (i, kind) in MonitorDetailKind::ALL.iter().enumerate() {
@@ -838,7 +946,6 @@ pub fn hit_test(
     }
 
     let left_w = (area.w * 0.59).floor();
-    let right_w = area.w - left_w - gap;
     let row_h = (area.h - gap * 2.0) / 3.0;
     let half_w = (left_w - gap) * 0.5;
     let tiles = [
@@ -854,8 +961,7 @@ pub fn hit_test(
         }
     }
 
-    // Dual-column process list hit-testing
-    let list_r = RectDip::new(area.x + left_w + gap, area.y, right_w, area.h);
+    let list_r = process_list_rect(area);
     if !list_r.contains(x, y) {
         return UiAction::None;
     }
@@ -868,8 +974,10 @@ pub fn hit_test(
     }
     if let Some(pid) = ui.selected_proc_pid {
         let fy = list_r.y + list_r.h - 28.0;
-        let btn = RectDip::new(list_r.x + list_r.w - 78.0, fy + 4.0, 70.0, 20.0);
-        if btn.contains(x, y) {
+        if RectDip::new(list_r.x + list_r.w - 148.0, fy + 4.0, 62.0, 20.0).contains(x, y) {
+            return UiAction::OpenProcessFolder(pid);
+        }
+        if RectDip::new(list_r.x + list_r.w - 78.0, fy + 4.0, 70.0, 20.0).contains(x, y) {
             return UiAction::KillProcess(pid);
         }
     }
@@ -881,7 +989,8 @@ pub fn hit_test(
     let row_h = 26.0;
     let footer_h = if ui.selected_proc_pid.is_some() { 30.0 } else { 8.0 };
     let max_rows = (((list_r.y + list_r.h - footer_h) - rows_top) / row_h).floor().max(0.0) as usize;
-    for (i, p) in procs.iter().take(max_rows).enumerate() {
+    let offset = ui.proc_scroll.min(procs.len().saturating_sub(max_rows));
+    for (i, p) in procs.iter().skip(offset).take(max_rows).enumerate() {
         let ry = rows_top + i as f32 * row_h;
         if RectDip::new(list_r.x + 5.0, ry, list_r.w - 10.0, row_h - 2.0).contains(x, y) {
             return UiAction::SelectProcess(p.pid);

@@ -8,7 +8,7 @@ use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, Glo
 
 const CF_UNICODETEXT: u32 = 13;
 
-/// Zero-overhead Win32 clipboard watcher using `GetClipboardSequenceNumber()`.
+/// Zero-overhead Win32 clipboard watcher supporting history, pin/unpin, single delete, and writeback.
 pub struct ClipboardHistory {
     last_seq: u32,
     next_id: u64,
@@ -20,7 +20,7 @@ impl Default for ClipboardHistory {
         Self {
             last_seq: 0,
             next_id: 1,
-            items: Vec::with_capacity(32),
+            items: Vec::with_capacity(48),
         }
     }
 }
@@ -43,7 +43,11 @@ impl ClipboardHistory {
         if trimmed.is_empty() {
             return false;
         }
-        // Deduplicate against existing entries and move to top
+        let was_pinned = self
+            .items
+            .iter()
+            .find(|e| e.full_text == text)
+            .is_some_and(|e| e.pinned);
         self.items.retain(|e| e.full_text != text);
         let preview: String = trimmed
             .replace(['\r', '\n', '\t'], " ")
@@ -56,10 +60,16 @@ impl ClipboardHistory {
             full_text: text,
             time_label: time_hhmm.to_string(),
             kind_label: "文本".to_string(),
+            pinned: was_pinned,
         };
         self.next_id += 1;
-        self.items.insert(0, entry);
-        self.items.truncate(30);
+        let insert_pos = if was_pinned {
+            0
+        } else {
+            self.items.iter().take_while(|e| e.pinned).count()
+        };
+        self.items.insert(insert_pos, entry);
+        self.items.truncate(40);
         true
     }
 
@@ -74,8 +84,32 @@ impl ClipboardHistory {
         ok
     }
 
+    pub fn toggle_pin(&mut self, index: usize) -> bool {
+        if index >= self.items.len() {
+            return false;
+        }
+        let mut item = self.items.remove(index);
+        item.pinned = !item.pinned;
+        let pos = if item.pinned {
+            0
+        } else {
+            self.items.iter().take_while(|e| e.pinned).count()
+        };
+        self.items.insert(pos, item);
+        true
+    }
+
+    pub fn remove(&mut self, index: usize) -> bool {
+        if index < self.items.len() {
+            self.items.remove(index);
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn clear(&mut self) {
-        self.items.clear();
+        self.items.retain(|e| e.pinned);
     }
 }
 

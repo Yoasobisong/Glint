@@ -13,9 +13,13 @@ pub struct GlintConfig {
     pub expanded_refraction: bool,
     /// Music expanded page is retained in settings, disabled by default.
     pub music_page_enabled: bool,
+    /// BrimDeck-style hover over pill to expand, leave to auto-collapse.
+    pub hover_to_expand: bool,
+    /// Hug the top screen edge (r_top = 0, margin = 0) vs floating rounded capsule.
+    pub notch_mode: bool,
     /// Customizable LocalSend-style audio wave accent color (0xRRGGBB).
     pub wave_color_hex: u32,
-    /// Top margin from monitor work-area top edge in DIP.
+    /// Top margin from monitor top edge in DIP (ignored when `notch_mode == true`).
     pub top_margin_dip: f32,
     /// Automatically hide when a foreground app is fullscreen on the same monitor.
     pub hide_in_fullscreen: bool,
@@ -27,8 +31,10 @@ impl Default for GlintConfig {
             theme: ThemeKind::Glass,
             expanded_refraction: true,
             music_page_enabled: false,
+            hover_to_expand: true,
+            notch_mode: false,
             wave_color_hex: 0x38A3FF,
-            top_margin_dip: 8.0,
+            top_margin_dip: 6.0,
             hide_in_fullscreen: true,
         }
     }
@@ -37,6 +43,14 @@ impl Default for GlintConfig {
 impl GlintConfig {
     pub fn wave_color(&self) -> Color4 {
         Color4::from_hex(self.wave_color_hex, 1.0)
+    }
+
+    pub fn effective_top_margin(&self) -> f32 {
+        if self.notch_mode {
+            0.0
+        } else {
+            self.top_margin_dip
+        }
     }
 
     pub fn default_path() -> PathBuf {
@@ -76,6 +90,7 @@ mod tests {
         let cfg = GlintConfig::default();
         assert_eq!(cfg.theme, ThemeKind::Glass);
         assert!(cfg.expanded_refraction);
+        assert!(cfg.hover_to_expand);
         assert!(!cfg.music_page_enabled);
     }
 }

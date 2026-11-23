@@ -11,6 +11,8 @@ fn config_round_trips_on_disk() {
         theme: ThemeKind::Dark,
         expanded_refraction: false,
         music_page_enabled: true,
+        hover_to_expand: false,
+        notch_mode: true,
         wave_color_hex: 0x5CE1E6,
         top_margin_dip: 4.0,
         hide_in_fullscreen: false,
@@ -20,6 +22,8 @@ fn config_round_trips_on_disk() {
     assert_eq!(loaded.theme, ThemeKind::Dark);
     assert!(!loaded.expanded_refraction);
     assert!(loaded.music_page_enabled);
+    assert!(!loaded.hover_to_expand);
+    assert!(loaded.notch_mode);
     assert_eq!(loaded.wave_color_hex, 0x5CE1E6);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -76,4 +80,27 @@ fn music_page_remains_hidden_until_explicitly_enabled() {
     assert_eq!(state.visible_pages().len(), 7);
     state.switch_page(PageKind::Music, false);
     assert_eq!(state.current_page, PageKind::Music);
+}
+
+#[test]
+fn hover_dwell_expands_and_leave_grace_collapses_cleanly() {
+    let mut state = IslandState::new(ThemeKind::Glass, true, false);
+    state.set_hovered(true);
+    for _ in 0..10 {
+        state.step_hover_auto(0.02, false);
+    }
+    assert!(state.expanded, "hovering for ~200ms should auto-expand");
+
+    state.set_hovered(false);
+    // While holding (dragging slider), it must stay open
+    for _ in 0..25 {
+        state.step_hover_auto(0.02, true);
+    }
+    assert!(state.expanded, "hold=true must keep island open");
+
+    // Once released and pointer outside for ~320ms, it collapses cleanly
+    for _ in 0..20 {
+        state.step_hover_auto(0.02, false);
+    }
+    assert!(!state.expanded, "leaving for ~300ms should auto-collapse");
 }

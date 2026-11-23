@@ -20,10 +20,11 @@ fn clock_and_controls_snapshot_are_valid() {
     assert_eq!(clock.len(), 5);
     assert_eq!(clock.as_bytes()[2], b':');
 
-    let ctrl = SystemControls::default();
-    let snap = ctrl.snapshot(64, false);
+    let mut ctrl = SystemControls::default();
+    let snap = ctrl.snapshot(64, false, false, true, "Speakers");
     assert_eq!(snap.volume_percent, 64);
     assert!(!snap.volume_muted);
+    assert_eq!(snap.audio_output, "Speakers");
 }
 
 #[test]

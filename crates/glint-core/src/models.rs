@@ -2,12 +2,13 @@ use std::path::PathBuf;
 
 use crate::theme::Color4;
 
-/// Live media & system audio spectrum state.
+/// Live media (WinRT SMTC) & system audio spectrum state.
 #[derive(Debug, Clone, Default)]
 pub struct AudioSnapshot {
     pub sound_active: bool,
     pub levels: [f32; 6],
     pub playing: bool,
+    pub has_session: bool,
     pub title: String,
     pub artist: String,
     pub source_app: String,
@@ -147,7 +148,9 @@ pub struct ControlSnapshot {
     pub dark_mode_on: bool,
     pub keep_awake: bool,
     pub mic_muted: bool,
+    pub mic_available: bool,
     pub wifi_label: String,
+    pub wifi_connected: bool,
     pub bluetooth_on: bool,
     pub power_plan: PowerPlan,
     pub audio_output: String,
@@ -164,7 +167,9 @@ impl Default for ControlSnapshot {
             dark_mode_on: true,
             keep_awake: false,
             mic_muted: false,
-            wifi_label: "已连接".to_string(),
+            mic_available: true,
+            wifi_label: "Wi-Fi".to_string(),
+            wifi_connected: true,
             bluetooth_on: true,
             power_plan: PowerPlan::Balanced,
             audio_output: "默认扬声器".to_string(),
@@ -212,8 +217,19 @@ pub enum ProcessSort {
 pub struct ProcEntry {
     pub pid: u32,
     pub name: String,
+    pub exe_path: String,
     pub cpu_percent: f32,
     pub mem_mb: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct GpuAdapterSample {
+    pub name: String,
+    pub short_name: String,
+    pub util_percent: f32,
+    pub vram_used_gb: f32,
+    pub vram_total_gb: f32,
+    pub history: Vec<f32>,
 }
 
 #[derive(Debug, Clone)]
@@ -242,6 +258,7 @@ pub struct MonitorSnapshot {
     pub mem_total_gb: f32,
     pub mem_percent: f32,
     pub mem_history: Vec<f32>,
+    pub gpus: Vec<GpuAdapterSample>,
     pub gpu_name: String,
     pub gpu_percent: f32,
     pub gpu_vram_used_gb: f32,
@@ -256,17 +273,52 @@ pub struct MonitorSnapshot {
     pub top_mem_procs: Vec<ProcEntry>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsagePeriod {
+    Today,
+    Week,
+    Month,
+}
+
+impl UsagePeriod {
+    pub fn label(self) -> &'static str {
+        match self {
+            UsagePeriod::Today => "今日",
+            UsagePeriod::Week => "近 7 日",
+            UsagePeriod::Month => "近 30 日",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            UsagePeriod::Today => UsagePeriod::Week,
+            UsagePeriod::Week => UsagePeriod::Month,
+            UsagePeriod::Month => UsagePeriod::Today,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ModelUsageRow {
+    pub model: String,
+    pub tokens: u64,
+    pub cost_usd: f64,
+}
+
 #[derive(Debug, Clone)]
 pub struct ProviderUsage {
     pub name: String,
     pub color: Color4,
     pub today_tokens: u64,
     pub week_tokens: u64,
+    pub month_tokens: u64,
     pub today_cost_usd: f64,
     pub week_cost_usd: f64,
+    pub month_cost_usd: f64,
     pub sessions_7d: u32,
     pub quota_fraction: Option<f32>,
     pub status_label: String,
+    pub top_models: Vec<ModelUsageRow>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -274,6 +326,7 @@ pub struct UsageSnapshot {
     pub providers: Vec<ProviderUsage>,
     pub total_today_tokens: u64,
     pub total_week_tokens: u64,
+    pub total_month_tokens: u64,
     pub total_week_cost_usd: f64,
 }
 
@@ -284,6 +337,7 @@ pub struct ClipEntry {
     pub full_text: String,
     pub time_label: String,
     pub kind_label: String,
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone)]

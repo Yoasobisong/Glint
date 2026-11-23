@@ -25,6 +25,20 @@ struct GlassUniforms {
     rim_color: [f32; 4],   // RGBA
     ripple0: [f32; 4],     // (origin_u, origin_v, front, amp)
     ripple1: [f32; 4],
+    orbs: [[f32; 4]; 3],      // (cx_px, cy_px, radius_px, alpha)
+    orb_cols: [[f32; 4]; 3],  // (r, g, b, pulse)
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct DropletOrbUniform {
+    pub cx_px: f32,
+    pub cy_px: f32,
+    pub radius_px: f32,
+    pub alpha: f32,
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub pulse: f32,
 }
 
 pub struct GlassDrawParams {
@@ -47,6 +61,7 @@ pub struct GlassDrawParams {
     pub surface_bot: Color4,
     pub rim_color: Color4,
     pub ripples: [[f32; 4]; 2],
+    pub orbs: [DropletOrbUniform; 3],
 }
 
 pub struct GlassPipeline {
@@ -155,6 +170,16 @@ impl GlassPipeline {
             rim_color: params.rim_color.to_array(),
             ripple0: params.ripples[0],
             ripple1: params.ripples[1],
+            orbs: [
+                [params.orbs[0].cx_px, params.orbs[0].cy_px, params.orbs[0].radius_px, params.orbs[0].alpha],
+                [params.orbs[1].cx_px, params.orbs[1].cy_px, params.orbs[1].radius_px, params.orbs[1].alpha],
+                [params.orbs[2].cx_px, params.orbs[2].cy_px, params.orbs[2].radius_px, params.orbs[2].alpha],
+            ],
+            orb_cols: [
+                [params.orbs[0].r, params.orbs[0].g, params.orbs[0].b, params.orbs[0].pulse],
+                [params.orbs[1].r, params.orbs[1].g, params.orbs[1].b, params.orbs[1].pulse],
+                [params.orbs[2].r, params.orbs[2].g, params.orbs[2].b, params.orbs[2].pulse],
+            ],
         };
 
         unsafe {

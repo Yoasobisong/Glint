@@ -8,6 +8,7 @@ struct ControlsLayout {
     bt: RectDip,
     dark: RectDip,
     awake: RectDip,
+    mic: RectDip,
     power: RectDip,
     vol_icon: RectDip,
     vol_rail: RectDip,
@@ -17,15 +18,16 @@ struct ControlsLayout {
 
 fn layout_for(area: RectDip) -> ControlsLayout {
     let gap = 8.0;
-    let left_w = (area.w * 0.62).floor();
+    let left_w = (area.w * 0.64).floor();
     let right_w = area.w - left_w - gap;
 
-    let switch_h = 52.0;
-    let switch_w = (left_w - gap * 3.0) / 4.0;
+    let switch_h = 50.0;
+    let switch_w = (left_w - gap * 4.0) / 5.0;
     let wifi = RectDip::new(area.x, area.y, switch_w, switch_h);
     let bt = RectDip::new(area.x + switch_w + gap, area.y, switch_w, switch_h);
     let dark = RectDip::new(area.x + (switch_w + gap) * 2.0, area.y, switch_w, switch_h);
     let awake = RectDip::new(area.x + (switch_w + gap) * 3.0, area.y, switch_w, switch_h);
+    let mic = RectDip::new(area.x + (switch_w + gap) * 4.0, area.y, switch_w, switch_h);
 
     let y_power = area.y + switch_h + gap;
     let power = RectDip::new(area.x, y_power, left_w, 34.0);
@@ -56,6 +58,7 @@ fn layout_for(area: RectDip) -> ControlsLayout {
         bt,
         dark,
         awake,
+        mic,
         power,
         vol_icon,
         vol_rail,
@@ -80,48 +83,58 @@ pub fn draw(
                        icon: IconKind,
                        title: &str,
                        sub: &str,
-                       active: bool| {
-        let fill = if active {
-            palette.accent.with_alpha(0.24 * alpha)
+                       active: bool,
+                       warn: bool| {
+        let tint = if warn { palette.critical } else { palette.accent };
+        let fill = if active || warn {
+            tint.with_alpha(0.24 * alpha)
         } else if hovered(r) {
             palette.card_hover.with_alpha(palette.card_hover.a * alpha)
         } else {
             palette.card_fill.with_alpha(palette.card_fill.a * alpha)
         };
-        let border = if active {
-            palette.accent.with_alpha(0.45 * alpha)
+        let border = if active || warn {
+            tint.with_alpha(0.45 * alpha)
         } else {
             palette.card_border.with_alpha(palette.card_border.a * alpha)
         };
         painter.fill_round_rect(r.x, r.y, r.w, r.h, 12.0, fill);
         painter.stroke_round_rect(r.x, r.y, r.w, r.h, 12.0, 0.85, border);
-        let ic = if active {
-            palette.accent.with_alpha(alpha)
+        let ic = if active || warn {
+            tint.with_alpha(alpha)
         } else {
             palette.text_secondary.with_alpha(palette.text_secondary.a * alpha)
         };
-        painter.draw_icon(icon, r.x + 10.0, r.y + 8.0, 15.0, ic);
+        painter.draw_icon(icon, r.x + 8.0, r.y + 7.0, 14.0, ic);
         painter.draw_text(
             title,
-            r.x + 10.0,
-            r.y + 23.0,
-            r.w - 16.0,
-            15.0,
+            r.x + 8.0,
+            r.y + 22.0,
+            r.w - 12.0,
+            14.0,
             TextStyle::Caption,
             palette.text_primary.with_alpha(palette.text_primary.a * alpha),
         );
         painter.draw_text(
             sub,
-            r.x + 10.0,
-            r.y + 36.0,
-            r.w - 16.0,
-            13.0,
+            r.x + 8.0,
+            r.y + 35.0,
+            r.w - 12.0,
+            12.0,
             TextStyle::Caption,
             palette.text_muted.with_alpha(palette.text_muted.a * alpha),
         );
     };
 
-    draw_switch(painter, l.wifi, IconKind::Wifi, "Wi-Fi", &snap.wifi_label, true);
+    draw_switch(
+        painter,
+        l.wifi,
+        IconKind::Wifi,
+        "网络",
+        &snap.wifi_label,
+        snap.wifi_connected,
+        false,
+    );
     draw_switch(
         painter,
         l.bt,
@@ -129,22 +142,40 @@ pub fn draw(
         "蓝牙",
         if snap.bluetooth_on { "已开启" } else { "关闭" },
         snap.bluetooth_on,
+        false,
     );
     draw_switch(
         painter,
         l.dark,
         IconKind::Theme,
-        "系统深色",
+        "深色",
         if snap.dark_mode_on { "深色" } else { "浅色" },
         snap.dark_mode_on,
+        false,
     );
     draw_switch(
         painter,
         l.awake,
         IconKind::Brightness,
-        "保持唤醒",
-        if snap.keep_awake { "常亮中" } else { "默认" },
+        "常亮",
+        if snap.keep_awake { "唤醒中" } else { "默认" },
         snap.keep_awake,
+        false,
+    );
+    draw_switch(
+        painter,
+        l.mic,
+        IconKind::Wave,
+        "麦克风",
+        if !snap.mic_available {
+            "无设备"
+        } else if snap.mic_muted {
+            "已静音"
+        } else {
+            "开启"
+        },
+        !snap.mic_muted && snap.mic_available,
+        snap.mic_muted,
     );
 
     // Power plan segmented pill
@@ -210,7 +241,6 @@ pub fn draw(
         );
     }
 
-    // Sliders (Volume & Brightness)
     draw_slider_row(
         painter,
         RectDip::new(area.x, l.vol_rail.y, l.power.w, l.vol_rail.h),
@@ -240,7 +270,7 @@ pub fn draw(
         alpha,
     );
 
-    // Right column: Device battery rings card (BrimDeck DevicesView)
+    // Right column: Device & Bluetooth Battery Rings
     painter.fill_round_rect(
         l.dev_card.x,
         l.dev_card.y,
@@ -260,31 +290,30 @@ pub fn draw(
     );
     painter.draw_text(
         "设备与电量",
-        l.dev_card.x + 14.0,
+        l.dev_card.x + 12.0,
         l.dev_card.y + 10.0,
-        l.dev_card.w - 28.0,
-        20.0,
+        l.dev_card.w - 24.0,
+        18.0,
         TextStyle::Body,
         palette.text_primary.with_alpha(palette.text_primary.a * alpha),
     );
     painter.draw_text(
         &snap.audio_output,
-        l.dev_card.x + 14.0,
-        l.dev_card.y + 30.0,
-        l.dev_card.w - 28.0,
+        l.dev_card.x + 12.0,
+        l.dev_card.y + 28.0,
+        l.dev_card.w - 24.0,
         16.0,
         TextStyle::Caption,
         palette.text_muted.with_alpha(palette.text_muted.a * alpha),
     );
 
     if snap.batteries.is_empty() {
-        // Desktop PC with no battery: show clean AC power ring
         let cx = l.dev_card.x + l.dev_card.w * 0.5;
         let cy = l.dev_card.y + l.dev_card.h * 0.60;
         painter.draw_ring(
             cx,
             cy,
-            30.0,
+            28.0,
             4.5,
             1.0,
             palette.track.with_alpha(palette.track.a * alpha),
@@ -301,19 +330,25 @@ pub fn draw(
         );
         painter.draw_text(
             "市电供电 · 无蓝牙电量设备",
-            l.dev_card.x + 10.0,
-            cy + 38.0,
-            l.dev_card.w - 20.0,
-            18.0,
+            l.dev_card.x + 8.0,
+            cy + 36.0,
+            l.dev_card.w - 16.0,
+            16.0,
             TextStyle::CaptionCenter,
             palette.text_muted.with_alpha(palette.text_muted.a * alpha),
         );
     } else {
-        let count = snap.batteries.len().min(3);
-        let cell_w = l.dev_card.w / count as f32;
-        let cy = l.dev_card.y + l.dev_card.h * 0.58;
+        let count = snap.batteries.len().min(4);
+        let cols = if count <= 2 { count } else { 2 };
+        let rows = count.div_ceil(cols);
+        let cell_w = l.dev_card.w / cols as f32;
+        let cell_h = (l.dev_card.h - 50.0) / rows as f32;
+        let rad = if rows > 1 { 20.0 } else { 26.0 };
         for (i, dev) in snap.batteries.iter().take(count).enumerate() {
-            let cx = l.dev_card.x + cell_w * (i as f32 + 0.5);
+            let col = i % cols;
+            let row = i / cols;
+            let cx = l.dev_card.x + cell_w * (col as f32 + 0.5);
+            let cy = l.dev_card.y + 48.0 + cell_h * (row as f32 + 0.42);
             let frac = dev.percent as f32 / 100.0;
             let ring_col = if dev.percent <= 20 {
                 palette.critical
@@ -325,27 +360,27 @@ pub fn draw(
             painter.draw_ring(
                 cx,
                 cy,
-                28.0,
-                4.5,
+                rad,
+                4.0,
                 frac,
                 palette.track.with_alpha(palette.track.a * alpha),
                 ring_col.with_alpha(alpha),
             );
             painter.draw_text(
                 &format!("{}%", dev.percent),
-                cx - 24.0,
-                cy - 10.0,
-                48.0,
-                20.0,
-                TextStyle::TabLabel,
+                cx - 22.0,
+                cy - 9.0,
+                44.0,
+                18.0,
+                TextStyle::CaptionCenter,
                 palette.text_primary.with_alpha(palette.text_primary.a * alpha),
             );
             painter.draw_text(
-                &format!("{} · {}", dev.name, dev.kind_label),
-                cx - cell_w * 0.45,
-                cy + 34.0,
-                cell_w * 0.90,
-                16.0,
+                &dev.name,
+                cx - cell_w * 0.46,
+                cy + rad + 4.0,
+                cell_w * 0.92,
+                15.0,
                 TextStyle::CaptionCenter,
                 palette.text_secondary.with_alpha(palette.text_secondary.a * alpha),
             );
@@ -452,6 +487,9 @@ pub fn hit_test(area: RectDip, x: f32, y: f32, is_drag: bool) -> (UiAction, Opti
     }
     if l.awake.contains(x, y) {
         return (UiAction::ToggleKeepAwake, None);
+    }
+    if l.mic.contains(x, y) {
+        return (UiAction::ToggleMicMute, None);
     }
     if l.power.contains(x, y) {
         return (UiAction::CyclePowerPlan, None);

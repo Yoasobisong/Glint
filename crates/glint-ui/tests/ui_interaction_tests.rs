@@ -31,6 +31,7 @@ fn sample_data_with_two_agents() -> AppSnapshot {
     data.monitor.top_cpu_procs = vec![ProcEntry {
         pid: 4242,
         name: "rust-analyzer".into(),
+        exe_path: r"C:\Windows\System32\notepad.exe".into(),
         cpu_percent: 12.5,
         mem_mb: 512.0,
     }];
@@ -40,6 +41,7 @@ fn sample_data_with_two_agents() -> AppSnapshot {
         full_text: "hello glint".into(),
         time_label: "23:40".into(),
         kind_label: "文本".into(),
+        pinned: false,
     }];
     data
 }

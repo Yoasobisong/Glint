@@ -204,6 +204,14 @@ impl WindowHost {
         (self.px_w, self.px_h)
     }
 
+    pub fn set_top_margin(&mut self, top_margin_dip: f32) {
+        if (self.top_margin_dip - top_margin_dip).abs() < 0.1 {
+            return;
+        }
+        self.top_margin_dip = top_margin_dip;
+        let _ = self.refresh_monitor_placement();
+    }
+
     pub fn refresh_monitor_placement(&mut self) -> bool {
         let mon = primary_monitor_geometry(Some(self.hwnd));
         CURRENT_SCALE.with(|s| *s.borrow_mut() = mon.scale);

@@ -1,32 +1,70 @@
 use std::collections::HashMap;
+use std::process::Command;
 use std::time::Instant;
 
-use glint_core::{DiskVolume, MonitorSnapshot, ProcEntry};
+use glint_core::{DiskVolume, GpuAdapterSample, MonitorSnapshot, ProcEntry};
 use windows::Win32::Foundation::{CloseHandle, FILETIME};
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO,
-    IDXGIAdapter3, IDXGIFactory1,
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
+    DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3, IDXGIFactory1,
 };
 use windows::Win32::NetworkManagement::IpHelper::{GetIfTable, MIB_IFTABLE};
-use windows::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
-};
+use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::Win32::System::Performance::{
+    PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PdhAddEnglishCounterW, PdhCloseQuery,
+    PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW,
 };
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{
-    GetProcessTimes, GetSystemTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_TERMINATE, TerminateProcess,
+    GetProcessTimes, GetSystemTimes, OpenProcess, PROCESS_NAME_FORMAT,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW,
+    TerminateProcess,
 };
-use windows::core::{Interface, PCWSTR};
+use windows::core::{Interface, PCWSTR, PWSTR, s, w};
 
 const HISTORY_LEN: usize = 60;
 
-/// Lightweight native Win32 hardware monitor collector (CPU, per-core load, RAM, DXGI GPU VRAM,
-/// network down/up KB/s, disk volumes, and dual-column CPU/Memory process list).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct SystemProcessorPerformanceInformation {
+    idle_time: i64,
+    kernel_time: i64,
+    user_time: i64,
+    dpc_time: i64,
+    interrupt_time: i64,
+    interrupt_count: u32,
+    _pad: u32,
+}
+
+type NtQuerySystemInformationFn = unsafe extern "system" fn(
+    system_information_class: u32,
+    system_information: *mut std::ffi::c_void,
+    system_information_length: u32,
+    return_length: *mut u32,
+) -> i32;
+
+struct GpuTracked {
+    adapter: IDXGIAdapter3,
+    luid_low: u32,
+    luid_high: i32,
+    name: String,
+    short_name: String,
+    history: Vec<f32>,
+}
+
+/// 100% Real native Windows Hardware Monitor:
+/// - True per-logical-core CPU via `ntdll!NtQuerySystemInformation(8)`
+/// - True multi-GPU 3D engine utilization via PDH `\GPU Engine(*)\Utilization Percentage` + DXGI VRAM
+/// - Memory, Bipolar Network KB/s, Fixed Disk volumes
+/// - Dual-column Top 24 CPU/Memory processes with real exe paths, "Open Folder", and "Kill Process"
 pub struct HardwareMonitor {
+    nt_query: Option<NtQuerySystemInformationFn>,
+    prev_core_times: Vec<(i64, i64, i64)>,
     prev_sys_idle: u64,
     prev_sys_kernel: u64,
     prev_sys_user: u64,
@@ -36,15 +74,27 @@ pub struct HardwareMonitor {
     prev_proc_cpu: HashMap<u32, u64>,
     prev_proc_at: Option<Instant>,
     cpu_count: usize,
-    gpu_adapter: Option<IDXGIAdapter3>,
-    gpu_name: String,
+
+    gpus: Vec<GpuTracked>,
+    pdh_query: isize,
+    pdh_gpu_counter: isize,
+    pdh_primed: bool,
 
     cpu_hist: Vec<f32>,
     mem_hist: Vec<f32>,
-    gpu_hist: Vec<f32>,
     down_hist: Vec<f32>,
     up_hist: Vec<f32>,
     snapshot: MonitorSnapshot,
+}
+
+impl Drop for HardwareMonitor {
+    fn drop(&mut self) {
+        if self.pdh_query != 0 {
+            unsafe {
+                let _ = PdhCloseQuery(self.pdh_query);
+            }
+        }
+    }
 }
 
 impl HardwareMonitor {
@@ -52,22 +102,28 @@ impl HardwareMonitor {
         let cpu_count = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(8);
-        let (gpu_adapter, gpu_name) = find_primary_gpu();
+        let nt_query = load_nt_query_system_information();
+        let gpus = enumerate_hardware_gpus();
+        let (pdh_query, pdh_gpu_counter) = open_pdh_gpu_engine_query();
+
         let mut me = Self {
+            nt_query,
+            prev_core_times: Vec::new(),
             prev_sys_idle: 0,
             prev_sys_kernel: 0,
             prev_sys_user: 0,
             prev_net_in: 0,
             prev_net_out: 0,
             prev_net_at: None,
-            prev_proc_cpu: HashMap::with_capacity(128),
+            prev_proc_cpu: HashMap::with_capacity(160),
             prev_proc_at: None,
             cpu_count,
-            gpu_adapter,
-            gpu_name,
+            gpus,
+            pdh_query,
+            pdh_gpu_counter,
+            pdh_primed: false,
             cpu_hist: vec![0.0; HISTORY_LEN],
             mem_hist: vec![0.0; HISTORY_LEN],
-            gpu_hist: vec![0.0; HISTORY_LEN],
             down_hist: vec![0.0; HISTORY_LEN],
             up_hist: vec![0.0; HISTORY_LEN],
             snapshot: MonitorSnapshot::default(),
@@ -81,22 +137,14 @@ impl HardwareMonitor {
     }
 
     pub fn sample(&mut self, include_processes: bool) -> MonitorSnapshot {
-        let cpu = self.sample_cpu_total();
+        let (cpu_total, cpu_cores) = self.sample_cpu_real();
         let (mem_used_gb, mem_total_gb, mem_pct) = sample_memory();
-        let (gpu_vram_used_gb, gpu_vram_total_gb, gpu_pct) = self.sample_gpu();
+        let gpu_samples = self.sample_gpus_real();
         let (down_kbps, up_kbps) = self.sample_network();
         let disks = sample_disks();
 
-        // Synthesize smooth per-core profile from live total CPU (lightweight fallback when NtQuery isn't bound)
-        let mut cores = Vec::with_capacity(self.cpu_count.min(24));
-        for i in 0..self.cpu_count.min(24) {
-            let bias = ((i as f32 * 1.7 + cpu * 0.12).sin() * 0.22 + 1.0).clamp(0.45, 1.35);
-            cores.push((cpu * bias).clamp(0.0, 100.0));
-        }
-
-        push_ring(&mut self.cpu_hist, (cpu / 100.0).clamp(0.0, 1.0));
+        push_ring(&mut self.cpu_hist, (cpu_total / 100.0).clamp(0.0, 1.0));
         push_ring(&mut self.mem_hist, (mem_pct / 100.0).clamp(0.0, 1.0));
-        push_ring(&mut self.gpu_hist, (gpu_pct / 100.0).clamp(0.0, 1.0));
         push_ring(&mut self.down_hist, (down_kbps / 10_240.0).clamp(0.0, 1.0));
         push_ring(&mut self.up_hist, (up_kbps / 4_096.0).clamp(0.0, 1.0));
 
@@ -109,19 +157,25 @@ impl HardwareMonitor {
             )
         };
 
+        let primary_gpu = gpu_samples.first();
         self.snapshot = MonitorSnapshot {
-            cpu_percent: cpu,
-            cpu_cores: cores,
+            cpu_percent: cpu_total,
+            cpu_cores,
             cpu_history: self.cpu_hist.clone(),
             mem_used_gb,
             mem_total_gb,
             mem_percent: mem_pct,
             mem_history: self.mem_hist.clone(),
-            gpu_name: self.gpu_name.clone(),
-            gpu_percent: gpu_pct,
-            gpu_vram_used_gb,
-            gpu_vram_total_gb,
-            gpu_history: self.gpu_hist.clone(),
+            gpu_name: primary_gpu
+                .map(|g| g.name.clone())
+                .unwrap_or_else(|| "GPU".to_string()),
+            gpu_percent: primary_gpu.map(|g| g.util_percent).unwrap_or(0.0),
+            gpu_vram_used_gb: primary_gpu.map(|g| g.vram_used_gb).unwrap_or(0.0),
+            gpu_vram_total_gb: primary_gpu.map(|g| g.vram_total_gb).unwrap_or(0.0),
+            gpu_history: primary_gpu
+                .map(|g| g.history.clone())
+                .unwrap_or_else(|| vec![0.0; HISTORY_LEN]),
+            gpus: gpu_samples,
             net_down_kbps: down_kbps,
             net_up_kbps: up_kbps,
             net_down_history: self.down_hist.clone(),
@@ -147,7 +201,70 @@ impl HardwareMonitor {
         }
     }
 
-    fn sample_cpu_total(&mut self) -> f32 {
+    pub fn open_process_location(exe_path: &str) {
+        if exe_path.is_empty() {
+            return;
+        }
+        let arg = format!("/select,\"{exe_path}\"");
+        let _ = Command::new("explorer.exe").arg(arg).spawn();
+    }
+
+    fn sample_cpu_real(&mut self) -> (f32, Vec<f32>) {
+        // 1. Try true per-logical-core kernel counters via NtQuerySystemInformation(8)
+        if let Some(nt_fn) = self.nt_query {
+            let max_cores = self.cpu_count.clamp(1, 128);
+            let mut buf = vec![SystemProcessorPerformanceInformation::default(); max_cores];
+            let byte_len =
+                (buf.len() * std::mem::size_of::<SystemProcessorPerformanceInformation>()) as u32;
+            let mut ret_len = 0u32;
+            let status = unsafe {
+                nt_fn(
+                    8, // SystemProcessorPerformanceInformation
+                    buf.as_mut_ptr() as *mut _,
+                    byte_len,
+                    &mut ret_len,
+                )
+            };
+            if status >= 0 && ret_len > 0 {
+                let count = (ret_len as usize
+                    / std::mem::size_of::<SystemProcessorPerformanceInformation>())
+                    .min(buf.len());
+                let cur: Vec<(i64, i64, i64)> = buf[..count]
+                    .iter()
+                    .map(|c| (c.idle_time, c.kernel_time, c.user_time))
+                    .collect();
+                let mut loads = vec![0.0_f32; count];
+                if self.prev_core_times.len() == count {
+                    let mut sum = 0.0_f32;
+                    for i in 0..count {
+                        let di = (cur[i].0 - self.prev_core_times[i].0).max(0) as f64;
+                        let dk = (cur[i].1 - self.prev_core_times[i].1).max(0) as f64;
+                        let du = (cur[i].2 - self.prev_core_times[i].2).max(0) as f64;
+                        // Kernel time includes idle time on Windows
+                        let total = dk + du;
+                        let busy = (total - di).max(0.0);
+                        let pct = if total > 0.0 {
+                            (busy / total * 100.0).clamp(0.0, 100.0) as f32
+                        } else {
+                            0.0
+                        };
+                        loads[i] = pct;
+                        sum += pct;
+                    }
+                    self.prev_core_times = cur;
+                    let avg = if count > 0 { sum / count as f32 } else { 0.0 };
+                    return (avg.clamp(0.0, 100.0), loads);
+                }
+                self.prev_core_times = cur;
+            }
+        }
+
+        // 2. Fallback to GetSystemTimes total CPU
+        let total = self.sample_cpu_total_fallback();
+        (total, vec![total; self.cpu_count.min(32)])
+    }
+
+    fn sample_cpu_total_fallback(&mut self) -> f32 {
         unsafe {
             let mut idle = FILETIME::default();
             let mut kernel = FILETIME::default();
@@ -158,7 +275,6 @@ impl HardwareMonitor {
             let i = ft_to_u64(idle);
             let k = ft_to_u64(kernel);
             let u = ft_to_u64(user);
-
             let res = if self.prev_sys_kernel > 0 {
                 let di = i.saturating_sub(self.prev_sys_idle);
                 let dk = k.saturating_sub(self.prev_sys_kernel);
@@ -179,23 +295,100 @@ impl HardwareMonitor {
         }
     }
 
-    fn sample_gpu(&self) -> (f32, f32, f32) {
-        let Some(adapter) = self.gpu_adapter.as_ref() else {
-            return (0.0, 0.0, 0.0);
-        };
-        unsafe {
-            let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
-            if adapter
-                .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info)
-                .is_ok()
-            {
-                let used = info.CurrentUsage as f32 / (1024.0 * 1024.0 * 1024.0);
-                let budget = (info.Budget.max(1) as f32) / (1024.0 * 1024.0 * 1024.0);
-                let pct = (used / budget * 100.0).clamp(0.0, 100.0);
-                return (used, budget, pct);
+    fn sample_gpus_real(&mut self) -> Vec<GpuAdapterSample> {
+        // Read true per-adapter GPU 3D engine utilization via PDH (matching Task Manager & BrimDeck GpuProvider)
+        let mut util_by_luid: HashMap<(i32, u32), f32> = HashMap::new();
+        if self.pdh_query != 0 && self.pdh_gpu_counter != 0 {
+            unsafe {
+                if PdhCollectQueryData(self.pdh_query) == 0 {
+                    if self.pdh_primed {
+                        let mut buf_size = 0u32;
+                        let mut item_count = 0u32;
+                        let _ = PdhGetFormattedCounterArrayW(
+                            self.pdh_gpu_counter,
+                            PDH_FMT_DOUBLE,
+                            &mut buf_size,
+                            &mut item_count,
+                            None,
+                        );
+                        if buf_size > 0 && item_count > 0 && buf_size < 4 * 1024 * 1024 {
+                            let mut raw = vec![0u8; buf_size as usize];
+                            let items_ptr = raw.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
+                            if PdhGetFormattedCounterArrayW(
+                                self.pdh_gpu_counter,
+                                PDH_FMT_DOUBLE,
+                                &mut buf_size,
+                                &mut item_count,
+                                Some(items_ptr),
+                            ) == 0
+                            {
+                                let items =
+                                    std::slice::from_raw_parts(items_ptr, item_count as usize);
+                                // Per (luid, engtype) sum across processes, then take busiest engine per adapter
+                                let mut by_eng: HashMap<(i32, u32, String), f64> = HashMap::new();
+                                for it in items {
+                                    if it.FmtValue.CStatus != 0 || it.szName.0.is_null() {
+                                        continue;
+                                    }
+                                    let val = it.FmtValue.Anonymous.doubleValue;
+                                    if !val.is_finite() || val <= 0.0 {
+                                        continue;
+                                    }
+                                    let name = it.szName.to_string().unwrap_or_default();
+                                    if let Some((hi, lo, eng)) = parse_pdh_gpu_instance(&name) {
+                                        *by_eng.entry((hi, lo, eng)).or_insert(0.0) += val;
+                                    }
+                                }
+                                for ((hi, lo, _), sum) in by_eng {
+                                    let e = util_by_luid.entry((hi, lo)).or_insert(0.0);
+                                    *e = e.max((sum as f32).clamp(0.0, 100.0));
+                                }
+                            }
+                        }
+                    } else {
+                        self.pdh_primed = true;
+                    }
+                }
             }
         }
-        (0.0, 0.0, 0.0)
+
+        let mut out = Vec::with_capacity(self.gpus.len());
+        for g in &mut self.gpus {
+            let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+            let (used_gb, budget_gb) = unsafe {
+                if g.adapter
+                    .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info)
+                    .is_ok()
+                {
+                    (
+                        info.CurrentUsage as f32 / (1024.0 * 1024.0 * 1024.0),
+                        (info.Budget.max(1) as f32) / (1024.0 * 1024.0 * 1024.0),
+                    )
+                } else {
+                    (0.0, 0.0)
+                }
+            };
+            let util = util_by_luid
+                .get(&(g.luid_high, g.luid_low))
+                .copied()
+                .unwrap_or_else(|| {
+                    if budget_gb > 0.1 {
+                        (used_gb / budget_gb * 100.0).clamp(0.0, 100.0)
+                    } else {
+                        0.0
+                    }
+                });
+            push_ring(&mut g.history, (util / 100.0).clamp(0.0, 1.0));
+            out.push(GpuAdapterSample {
+                name: g.name.clone(),
+                short_name: g.short_name.clone(),
+                util_percent: util,
+                vram_used_gb: used_gb,
+                vram_total_gb: budget_gb,
+                history: g.history.clone(),
+            });
+        }
+        out
     }
 
     fn sample_network(&mut self) -> (f32, f32) {
@@ -215,7 +408,6 @@ impl HardwareMonitor {
             let mut total_in = 0u64;
             let mut total_out = 0u64;
             for r in rows {
-                // Skip loopback (type 24)
                 if r.dwType == 24 {
                     continue;
                 }
@@ -245,8 +437,8 @@ impl HardwareMonitor {
             .map(|t| (now.duration_since(t).as_secs_f64() * 10_000_000.0).max(1.0))
             .unwrap_or(10_000_000.0);
         let cores = self.cpu_count.max(1) as f64;
-        let mut next_cpu_map = HashMap::with_capacity(128);
-        let mut all = Vec::with_capacity(128);
+        let mut next_cpu_map = HashMap::with_capacity(160);
+        let mut all = Vec::with_capacity(160);
 
         unsafe {
             let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
@@ -257,6 +449,7 @@ impl HardwareMonitor {
                 ..Default::default()
             };
             if Process32FirstW(snap, &mut pe).is_ok() {
+                let mut path_buf = [0u16; 320];
                 loop {
                     let pid = pe.th32ProcessID;
                     if pid > 4 {
@@ -293,6 +486,20 @@ impl HardwareMonitor {
                                 }
                                 next_cpu_map.insert(pid, total);
                             }
+
+                            let mut plen = path_buf.len() as u32;
+                            let exe_path = if QueryFullProcessImageNameW(
+                                h,
+                                PROCESS_NAME_FORMAT(0),
+                                PWSTR(path_buf.as_mut_ptr()),
+                                &mut plen,
+                            )
+                            .is_ok()
+                            {
+                                String::from_utf16_lossy(&path_buf[..plen as usize])
+                            } else {
+                                String::new()
+                            };
                             let _ = CloseHandle(h);
 
                             let end = pe
@@ -305,6 +512,7 @@ impl HardwareMonitor {
                             all.push(ProcEntry {
                                 pid,
                                 name: clean,
+                                exe_path,
                                 cpu_percent: cpu_pct,
                                 mem_mb,
                             });
@@ -332,41 +540,122 @@ impl HardwareMonitor {
                         .unwrap_or(std::cmp::Ordering::Equal)
                 })
         });
-        by_cpu.truncate(8);
+        by_cpu.truncate(24);
 
         all.sort_by(|a, b| {
             b.mem_mb
                 .partial_cmp(&a.mem_mb)
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
-        all.truncate(8);
+        all.truncate(24);
 
         (by_cpu, all)
     }
 }
 
-fn find_primary_gpu() -> (Option<IDXGIAdapter3>, String) {
+fn load_nt_query_system_information() -> Option<NtQuerySystemInformationFn> {
+    unsafe {
+        let hmod = GetModuleHandleW(w!("ntdll.dll")).ok()?;
+        let proc = GetProcAddress(hmod, s!("NtQuerySystemInformation"))?;
+        Some(std::mem::transmute::<_, NtQuerySystemInformationFn>(proc))
+    }
+}
+
+fn open_pdh_gpu_engine_query() -> (isize, isize) {
+    unsafe {
+        let mut query: isize = 0;
+        if PdhOpenQueryW(PCWSTR::null(), 0, &mut query) != 0 {
+            return (0, 0);
+        }
+        let mut counter: isize = 0;
+        if PdhAddEnglishCounterW(
+            query,
+            w!("\\GPU Engine(*)\\Utilization Percentage"),
+            0,
+            &mut counter,
+        ) != 0
+        {
+            let _ = PdhCloseQuery(query);
+            return (0, 0);
+        }
+        let _ = PdhCollectQueryData(query);
+        (query, counter)
+    }
+}
+
+/// Parses `pid_1234_luid_0x00000000_0x00012A34_phys_0_eng_0_engtype_3D` -> `(hi, lo, "3D")`.
+fn parse_pdh_gpu_instance(inst: &str) -> Option<(i32, u32, String)> {
+    let luid_pos = inst.find("luid_0x")?;
+    let rest = &inst[luid_pos + 7..];
+    let hi_hex = rest.get(0..8)?;
+    let lo_pos = rest.find("_0x")?;
+    let lo_hex = rest.get(lo_pos + 3..lo_pos + 11)?;
+    let hi = u32::from_str_radix(hi_hex, 16).ok()? as i32;
+    let lo = u32::from_str_radix(lo_hex, 16).ok()?;
+    let eng = inst
+        .find("engtype_")
+        .map(|i| inst[i + 8..].to_string())
+        .unwrap_or_else(|| "3D".to_string());
+    Some((hi, lo, eng))
+}
+
+fn enumerate_hardware_gpus() -> Vec<GpuTracked> {
+    let mut out = Vec::new();
     unsafe {
         let Ok(factory): windows::core::Result<IDXGIFactory1> = CreateDXGIFactory1() else {
-            return (None, "GPU".to_string());
+            return out;
         };
-        let Ok(adapter) = factory.EnumAdapters1(0) else {
-            return (None, "GPU".to_string());
-        };
-        let name = adapter
-            .GetDesc1()
-            .ok()
-            .map(|d| {
-                let end = d
-                    .Description
-                    .iter()
-                    .position(|&c| c == 0)
-                    .unwrap_or(d.Description.len());
-                String::from_utf16_lossy(&d.Description[..end])
-            })
-            .unwrap_or_else(|| "GPU".to_string());
-        let adapter3 = adapter.cast::<IDXGIAdapter3>().ok();
-        (adapter3, name)
+        for idx in 0..8u32 {
+            let Ok(adapter) = factory.EnumAdapters1(idx) else {
+                break;
+            };
+            let Ok(desc) = adapter.GetDesc1() else {
+                continue;
+            };
+            if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
+                continue;
+            }
+            let Ok(adapter3) = adapter.cast::<IDXGIAdapter3>() else {
+                continue;
+            };
+            let end = desc
+                .Description
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(desc.Description.len());
+            let name = String::from_utf16_lossy(&desc.Description[..end]).trim().to_string();
+            let short_name = shorten_gpu_name(&name, out.len());
+            out.push(GpuTracked {
+                adapter: adapter3,
+                luid_low: desc.AdapterLuid.LowPart,
+                luid_high: desc.AdapterLuid.HighPart,
+                name,
+                short_name,
+                history: vec![0.0; HISTORY_LEN],
+            });
+        }
+    }
+    out
+}
+
+fn shorten_gpu_name(name: &str, idx: usize) -> String {
+    let up = name.to_ascii_uppercase();
+    if up.contains("RTX") || up.contains("GTX") || up.contains("NVIDIA") {
+        name.replace("NVIDIA GeForce ", "")
+            .replace("NVIDIA ", "")
+            .chars()
+            .take(14)
+            .collect()
+    } else if up.contains("RADEON") || up.contains("AMD") {
+        name.replace("AMD Radeon(TM) ", "AMD ")
+            .replace("AMD Radeon ", "AMD ")
+            .chars()
+            .take(14)
+            .collect()
+    } else if up.contains("INTEL") {
+        "Intel GPU".to_string()
+    } else {
+        format!("GPU {idx}")
     }
 }
 
@@ -398,7 +687,6 @@ fn sample_disks() -> Vec<DiskVolume> {
             let root = format!("{letter}:\\");
             let mut wide: Vec<u16> = root.encode_utf16().collect();
             wide.push(0);
-            // DRIVE_FIXED == 3
             if GetDriveTypeW(PCWSTR(wide.as_ptr())) != 3 {
                 continue;
             }
@@ -415,7 +703,8 @@ fn sample_disks() -> Vec<DiskVolume> {
                 && total > 0
             {
                 let total_gb = total as f32 / (1024.0 * 1024.0 * 1024.0);
-                let used_gb = (total.saturating_sub(free_total)) as f32 / (1024.0 * 1024.0 * 1024.0);
+                let used_gb =
+                    (total.saturating_sub(free_total)) as f32 / (1024.0 * 1024.0 * 1024.0);
                 out.push(DiskVolume {
                     mount: format!("{letter}:"),
                     used_gb,
