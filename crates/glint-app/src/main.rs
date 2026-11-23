@@ -142,6 +142,7 @@ fn run_app() -> windows::core::Result<()> {
     let mut last_1s_poll = Instant::now();
     let mut last_5s_poll = Instant::now();
     let mut last_audio_poll = Instant::now();
+    let mut last_orb_frame = Instant::now();
     let mut events = Vec::with_capacity(24);
     let mut dirty = true;
     let mut animating = true;
@@ -477,12 +478,14 @@ fn run_app() -> windows::core::Result<()> {
         }
 
         let was_animating = animating;
-        animating = state.tick(dt) | ui.tick(dt);
-        if data.agents.active_count() > 0 && (!state.expanded || state.current_page == PageKind::Agents)
-        {
-            animating = true;
-        }
-        if animating || was_animating {
+        let fast_motion = state.tick(dt) | ui.tick(dt);
+        let ambient_orb = data.agents.active_count() > 0
+            && (!state.expanded || state.current_page == PageKind::Agents);
+        animating = fast_motion;
+        if fast_motion || was_animating {
+            dirty = true;
+        } else if ambient_orb && now.duration_since(last_orb_frame) >= Duration::from_millis(55) {
+            last_orb_frame = now;
             dirty = true;
         }
 
@@ -540,18 +543,20 @@ fn run_app() -> windows::core::Result<()> {
             });
         }
 
-        if !animating {
-            let wait_ms = if hidden_for_fullscreen {
-                500
-            } else if wants_backdrop {
-                if renderer.has_live_backdrop() { 33 } else { 120 }
-            } else {
-                250
-            };
-            unsafe {
-                let _ = MsgWaitForMultipleObjects(None, false, wait_ms, QS_ALLINPUT);
-            }
-            last_tick = Instant::now();
+        let wait_ms = if fast_motion {
+            // Pace to ~60Hz floor even if DXGI Present(1,0) returns immediately while occluded
+            12
+        } else if hidden_for_fullscreen {
+            500
+        } else if ambient_orb {
+            55
+        } else if wants_backdrop {
+            if renderer.has_live_backdrop() { 33 } else { 150 }
+        } else {
+            250
+        };
+        unsafe {
+            let _ = MsgWaitForMultipleObjects(None, false, wait_ms, QS_ALLINPUT);
         }
     }
 
