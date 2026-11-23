@@ -1,9 +1,11 @@
-use glint_core::{ThemePalette, UsagePeriod, UsageSnapshot, format_tokens};
+use glint_core::{Color4, ThemePalette, UsageSnapshot, format_tokens};
 use glint_render::{IconKind, TextStyle, UiPainter};
 
 use crate::state::{RectDip, UiAction, UiViewState};
 
-/// BrimDeck AI Usage Dashboard (用量): Today/7d/30d switcher + 4-provider cards + click-to-model breakdown.
+/// 1:1 BrimDeck AI Usage Dashboard (UsagePanel.cs / media_1795409189311_457837c6.png):
+/// Clean vertical-divider columns, hero metrics, colored quota tracks, aligned 今日 / 七日 footer,
+/// and click-through 30-day per-model breakdown view.
 pub fn draw(
     painter: &mut UiPainter<'_>,
     area: RectDip,
@@ -13,27 +15,18 @@ pub fn draw(
     alpha: f32,
 ) {
     if snap.providers.is_empty() {
-        painter.fill_round_rect(
-            area.x,
-            area.y,
-            area.w,
-            area.h,
-            12.0,
-            palette.card_fill.with_alpha(palette.card_fill.a * alpha),
-        );
         painter.draw_text(
             "正在扫描 Claude / Codex / Antigravity / Cursor 本地会话日志…",
-            area.x + 16.0,
-            area.y + 20.0,
-            area.w - 32.0,
+            area.x + 12.0,
+            area.y + area.h * 0.42,
+            area.w - 24.0,
             24.0,
-            TextStyle::Body,
-            palette.text_muted.with_alpha(palette.text_muted.a * alpha),
+            TextStyle::BodyCenter,
+            palette.text_muted.with_alpha(alpha),
         );
         return;
     }
 
-    // Detail model breakdown view when a provider card was clicked
     if let Some(idx) = ui.usage_detail_idx {
         if let Some(prov) = snap.providers.get(idx) {
             draw_model_detail(painter, area, prov, palette, alpha);
@@ -41,178 +34,245 @@ pub fn draw(
         }
     }
 
-    // Top summary bar with clickable period switcher (今日 / 近 7 日 / 近 30 日)
-    let period_btn = RectDip::new(area.x + area.w - 86.0, area.y, 86.0, 22.0);
-    let total_tok = match ui.usage_period {
-        UsagePeriod::Today => snap.total_today_tokens,
-        UsagePeriod::Week => snap.total_week_tokens,
-        UsagePeriod::Month => snap.total_month_tokens,
-    };
-    painter.draw_text(
-        &format!(
-            "{}合计：{} tokens · 点击任意卡片查看模型明细",
-            ui.usage_period.label(),
-            format_tokens(total_tok)
-        ),
-        area.x + 4.0,
-        area.y,
-        area.w - 100.0,
-        22.0,
-        TextStyle::Caption,
-        palette.text_muted.with_alpha(palette.text_muted.a * alpha),
-    );
-    painter.fill_round_rect(
-        period_btn.x,
-        period_btn.y,
-        period_btn.w,
-        period_btn.h,
-        7.0,
-        palette.pill_fill.with_alpha(palette.pill_fill.a * alpha),
-    );
-    painter.draw_text(
-        &format!("{} ▾", ui.usage_period.label()),
-        period_btn.x,
-        period_btn.y,
-        period_btn.w,
-        period_btn.h,
-        TextStyle::CaptionCenter,
-        palette.text_primary.with_alpha(alpha),
-    );
-
-    let cards = RectDip::new(area.x, area.y + 28.0, area.w, (area.h - 28.0).max(40.0));
-    let gap = 10.0;
     let count = snap.providers.len().min(4);
-    let col_w = (cards.w - gap * (count - 1) as f32) / count as f32;
+    let col_w = area.w / count as f32;
+    let pad_x = if count <= 2 { 16.0 } else { 12.0 };
 
     for (i, prov) in snap.providers.iter().take(count).enumerate() {
-        let r = RectDip::new(cards.x + i as f32 * (col_w + gap), cards.y, col_w, cards.h);
+        let r = RectDip::new(area.x + i as f32 * col_w, area.y, col_w, area.h);
         let hovered = ui.hovered_pt.is_some_and(|(x, y)| r.contains(x, y));
-        let fill = if hovered {
-            palette.card_hover
-        } else {
-            palette.card_fill
-        };
-        painter.fill_round_rect(r.x, r.y, r.w, r.h, 14.0, fill.with_alpha(fill.a * alpha));
-        painter.stroke_round_rect(
-            r.x,
-            r.y,
-            r.w,
-            r.h,
-            14.0,
-            0.85,
-            palette.card_border.with_alpha(palette.card_border.a * alpha),
-        );
 
-        painter.fill_circle(r.x + 15.0, r.y + 18.0, 4.5, prov.color.with_alpha(alpha));
-        painter.draw_text(
-            &prov.name,
-            r.x + 25.0,
-            r.y + 8.0,
-            r.w - 32.0,
-            20.0,
-            TextStyle::PageHeading,
-            palette.text_primary.with_alpha(palette.text_primary.a * alpha),
-        );
-        painter.draw_text(
-            &prov.status_label,
-            r.x + 12.0,
-            r.y + 30.0,
-            r.w - 24.0,
-            16.0,
-            TextStyle::Caption,
-            palette.text_muted.with_alpha(palette.text_muted.a * alpha),
-        );
-
-        let (shown_tok, shown_cost) = match ui.usage_period {
-            UsagePeriod::Today => (prov.today_tokens, prov.today_cost_usd),
-            UsagePeriod::Week => (prov.week_tokens, prov.week_cost_usd),
-            UsagePeriod::Month => (prov.month_tokens, prov.month_cost_usd),
-        };
-        painter.draw_text(
-            &format_tokens(shown_tok),
-            r.x + 12.0,
-            r.y + 54.0,
-            r.w - 24.0,
-            26.0,
-            TextStyle::MetricBig,
-            palette.text_primary.with_alpha(palette.text_primary.a * alpha),
-        );
-        painter.draw_text(
-            &format!("约 ${:.2}", shown_cost),
-            r.x + 12.0,
-            r.y + 84.0,
-            r.w - 24.0,
-            16.0,
-            TextStyle::Caption,
-            palette.text_muted.with_alpha(palette.text_muted.a * alpha),
-        );
-
-        let bar_y = r.y + 106.0;
-        let bar_w = r.w - 24.0;
-        painter.fill_round_rect(
-            r.x + 12.0,
-            bar_y,
-            bar_w,
-            5.0,
-            2.5,
-            palette.track.with_alpha(palette.track.a * alpha),
-        );
-        let frac = prov.quota_fraction.unwrap_or(0.0);
-        if frac > 0.005 {
+        // Vertical hairline divider between columns (exact BrimDeck UsagePanel!)
+        if i > 0 {
+            painter.draw_line(
+                r.x,
+                r.y + 4.0,
+                r.x,
+                r.y + r.h - 4.0,
+                0.75,
+                palette.card_border.with_alpha(0.75 * alpha),
+            );
+        }
+        if hovered {
             painter.fill_round_rect(
-                r.x + 12.0,
-                bar_y,
-                (bar_w * frac).max(5.0),
-                5.0,
-                2.5,
-                prov.color.with_alpha(0.92 * alpha),
+                r.x + 4.0,
+                r.y,
+                r.w - 8.0,
+                r.h,
+                10.0,
+                palette.card_hover.with_alpha(0.32 * alpha),
             );
         }
 
-        let foot_y = r.y + r.h - 52.0;
+        let ix = r.x + pad_x;
+        let iw = (r.w - pad_x * 2.0).max(60.0);
+
+        // 1. Provider heading + plan badge pill
+        painter.draw_text(
+            &prov.name,
+            ix,
+            r.y + 4.0,
+            iw - 46.0,
+            22.0,
+            TextStyle::PageHeading,
+            palette.text_primary.with_alpha(alpha),
+        );
+        let badge_txt = if prov.sessions_7d > 0 { "Local" } else { "Idle" };
+        let bx = ix + (prov.name.chars().count() as f32 * 9.5 + 8.0).min(iw - 44.0);
+        painter.stroke_round_rect(
+            bx,
+            r.y + 6.0,
+            38.0,
+            17.0,
+            5.0,
+            0.75,
+            palette.card_border.with_alpha(0.9 * alpha),
+        );
+        painter.draw_text(
+            badge_txt,
+            bx,
+            r.y + 6.0,
+            38.0,
+            17.0,
+            TextStyle::MicroCenter,
+            palette.text_muted.with_alpha(alpha),
+        );
+
+        // 2. Primary metric block (Today / 5h active window)
+        let y1 = r.y + 34.0;
+        painter.draw_text(
+            "今日用量",
+            ix,
+            y1,
+            iw * 0.55,
+            16.0,
+            TextStyle::Caption,
+            palette.text_secondary.with_alpha(alpha),
+        );
+        painter.draw_text(
+            &prov.status_label,
+            ix + iw * 0.45,
+            y1,
+            iw * 0.55,
+            16.0,
+            TextStyle::MicroRight,
+            palette.text_muted.with_alpha(alpha),
+        );
+        let today_str = format_tokens(prov.today_tokens);
+        painter.draw_text(
+            &today_str,
+            ix,
+            y1 + 17.0,
+            iw - 52.0,
+            32.0,
+            TextStyle::DisplayHero,
+            palette.text_primary.with_alpha(alpha),
+        );
+        let today_frac = if prov.week_tokens > 0 {
+            (prov.today_tokens as f32 / prov.week_tokens as f32).clamp(0.03, 1.0)
+        } else {
+            prov.quota_fraction.unwrap_or(0.0)
+        };
+        painter.draw_text(
+            &format!("${:.2}", prov.today_cost_usd),
+            ix + iw - 54.0,
+            y1 + 29.0,
+            54.0,
+            18.0,
+            TextStyle::CaptionRight,
+            palette.text_muted.with_alpha(alpha),
+        );
+        let bar1_y = y1 + 54.0;
+        painter.fill_round_rect(ix, bar1_y, iw, 5.0, 2.5, palette.track.with_alpha(palette.track.a * alpha));
+        if today_frac > 0.005 {
+            painter.fill_round_rect(
+                ix,
+                bar1_y,
+                (iw * today_frac).max(6.0),
+                5.0,
+                2.5,
+                prov.color.with_alpha(0.95 * alpha),
+            );
+        }
+
+        // 3. Secondary metric block (7-day rolling)
+        let y2 = bar1_y + 18.0;
+        painter.draw_text(
+            "近 7 日累计",
+            ix,
+            y2,
+            iw * 0.6,
+            16.0,
+            TextStyle::Caption,
+            palette.text_secondary.with_alpha(alpha),
+        );
+        let week_frac = prov.quota_fraction.unwrap_or(0.0).clamp(0.0, 1.0);
+        painter.draw_text(
+            &format!("{:.0}%", week_frac * 100.0),
+            ix + iw * 0.6,
+            y2,
+            iw * 0.4,
+            16.0,
+            TextStyle::MicroRight,
+            palette.text_muted.with_alpha(alpha),
+        );
+        painter.draw_text(
+            &format_tokens(prov.week_tokens),
+            ix,
+            y2 + 17.0,
+            iw - 52.0,
+            26.0,
+            TextStyle::MetricBig,
+            palette.text_primary.with_alpha(alpha),
+        );
+        painter.draw_text(
+            &format!("{} 会话", prov.sessions_7d),
+            ix + iw - 64.0,
+            y2 + 23.0,
+            64.0,
+            16.0,
+            TextStyle::MicroRight,
+            palette.text_muted.with_alpha(alpha),
+        );
+        let bar2_y = y2 + 48.0;
+        painter.fill_round_rect(ix, bar2_y, iw, 5.0, 2.5, palette.track.with_alpha(palette.track.a * alpha));
+        if week_frac > 0.005 {
+            painter.fill_round_rect(
+                ix,
+                bar2_y,
+                (iw * week_frac).max(6.0),
+                5.0,
+                2.5,
+                prov.color.with_alpha(0.88 * alpha),
+            );
+        }
+
+        // 4. Aligned footer rows (今日 / 七日 with bold cost + › chevron)
+        let foot_y = r.y + r.h - 46.0;
         painter.draw_line(
-            r.x + 12.0,
+            ix,
             foot_y,
-            r.x + r.w - 12.0,
+            ix + iw,
             foot_y,
             0.7,
-            palette.card_border.with_alpha(palette.card_border.a * alpha),
+            palette.card_border.with_alpha(0.75 * alpha),
         );
+        let cap_w = 34.0;
+        // Row 1: 今日
         painter.draw_text(
             "今日",
-            r.x + 12.0,
+            ix,
             foot_y + 6.0,
-            34.0,
+            cap_w,
             18.0,
             TextStyle::Caption,
-            palette.text_muted.with_alpha(palette.text_muted.a * alpha),
+            palette.text_muted.with_alpha(alpha),
         );
         painter.draw_text(
-            &format!("{} · ${:.2}", format_tokens(prov.today_tokens), prov.today_cost_usd),
-            r.x + 46.0,
+            &format_tokens(prov.today_tokens),
+            ix + cap_w,
             foot_y + 6.0,
-            r.w - 58.0,
+            iw - cap_w - 64.0,
             18.0,
-            TextStyle::CaptionRight,
-            palette.text_secondary.with_alpha(palette.text_secondary.a * alpha),
+            TextStyle::Caption,
+            palette.text_secondary.with_alpha(alpha),
         );
+        painter.draw_text(
+            &format!("${:.2} ›", prov.today_cost_usd),
+            ix + iw - 64.0,
+            foot_y + 6.0,
+            64.0,
+            18.0,
+            TextStyle::BodyRight,
+            palette.text_primary.with_alpha(alpha),
+        );
+        // Row 2: 七日
         painter.draw_text(
             "七日",
-            r.x + 12.0,
-            foot_y + 26.0,
-            34.0,
+            ix,
+            foot_y + 25.0,
+            cap_w,
             18.0,
             TextStyle::Caption,
-            palette.text_muted.with_alpha(palette.text_muted.a * alpha),
+            palette.text_muted.with_alpha(alpha),
         );
         painter.draw_text(
-            &format!("{} · ${:.2}", format_tokens(prov.week_tokens), prov.week_cost_usd),
-            r.x + 46.0,
-            foot_y + 26.0,
-            r.w - 58.0,
+            &format_tokens(prov.week_tokens),
+            ix + cap_w,
+            foot_y + 25.0,
+            iw - cap_w - 64.0,
             18.0,
-            TextStyle::CaptionRight,
-            palette.text_primary.with_alpha(palette.text_primary.a * alpha),
+            TextStyle::Caption,
+            palette.text_secondary.with_alpha(alpha),
+        );
+        painter.draw_text(
+            &format!("${:.2} ›", prov.week_cost_usd),
+            ix + iw - 64.0,
+            foot_y + 25.0,
+            64.0,
+            18.0,
+            TextStyle::BodyRight,
+            palette.text_primary.with_alpha(alpha),
         );
     }
 }
@@ -224,24 +284,7 @@ fn draw_model_detail(
     palette: &ThemePalette,
     alpha: f32,
 ) {
-    painter.fill_round_rect(
-        area.x,
-        area.y,
-        area.w,
-        area.h,
-        14.0,
-        palette.card_fill.with_alpha(palette.card_fill.a * alpha),
-    );
-    painter.stroke_round_rect(
-        area.x,
-        area.y,
-        area.w,
-        area.h,
-        14.0,
-        0.85,
-        palette.card_border.with_alpha(palette.card_border.a * alpha),
-    );
-    let back = RectDip::new(area.x + 12.0, area.y + 10.0, 62.0, 24.0);
+    let back = RectDip::new(area.x + 2.0, area.y + 4.0, 62.0, 24.0);
     painter.fill_round_rect(
         back.x,
         back.y,
@@ -268,10 +311,10 @@ fn draw_model_detail(
     );
     painter.draw_text(
         &format!("{} · 30 日模型明细", prov.name),
-        area.x + 86.0,
-        area.y + 12.0,
+        area.x + 76.0,
+        area.y + 5.0,
         320.0,
-        20.0,
+        22.0,
         TextStyle::PageHeading,
         palette.text_primary.with_alpha(alpha),
     );
@@ -281,62 +324,76 @@ fn draw_model_detail(
             format_tokens(prov.month_tokens),
             prov.month_cost_usd
         ),
-        area.x + area.w - 220.0,
-        area.y + 12.0,
-        204.0,
+        area.x + area.w - 230.0,
+        area.y + 6.0,
+        226.0,
         20.0,
         TextStyle::CaptionRight,
         palette.text_secondary.with_alpha(alpha),
+    );
+    painter.draw_line(
+        area.x,
+        area.y + 34.0,
+        area.x + area.w,
+        area.y + 34.0,
+        0.75,
+        palette.card_border.with_alpha(0.75 * alpha),
     );
 
     if prov.top_models.is_empty() {
         painter.draw_text(
             "暂无按模型拆分的明细记录",
-            area.x + 16.0,
-            area.y + 58.0,
-            area.w - 32.0,
+            area.x + 12.0,
+            area.y + 64.0,
+            area.w - 24.0,
             20.0,
             TextStyle::Body,
             palette.text_muted.with_alpha(alpha),
         );
     } else {
-        let max_t = prov.top_models.iter().map(|m| m.tokens).max().unwrap_or(1).max(1) as f32;
-        for (i, row) in prov.top_models.iter().take(4).enumerate() {
-            let y = area.y + 50.0 + i as f32 * 44.0;
+        let max_t = prov
+            .top_models
+            .iter()
+            .map(|m| m.tokens)
+            .max()
+            .unwrap_or(1)
+            .max(1) as f32;
+        for (i, row) in prov.top_models.iter().take(5).enumerate() {
+            let y = area.y + 44.0 + i as f32 * 40.0;
             painter.draw_text(
                 &row.model,
-                area.x + 16.0,
+                area.x + 4.0,
                 y,
-                280.0,
+                320.0,
                 18.0,
-                TextStyle::Body,
+                TextStyle::BodyBold,
                 palette.text_primary.with_alpha(alpha),
             );
             painter.draw_text(
                 &format!("{} tokens · ${:.2}", format_tokens(row.tokens), row.cost_usd),
                 area.x + area.w - 220.0,
                 y,
-                204.0,
+                216.0,
                 18.0,
                 TextStyle::CaptionRight,
                 palette.text_secondary.with_alpha(alpha),
             );
-            let bw = area.w - 32.0;
+            let bw = area.w - 8.0;
             painter.fill_round_rect(
-                area.x + 16.0,
+                area.x + 4.0,
                 y + 22.0,
                 bw,
-                7.0,
-                3.5,
+                6.0,
+                3.0,
                 palette.track.with_alpha(palette.track.a * alpha),
             );
             painter.fill_round_rect(
-                area.x + 16.0,
+                area.x + 4.0,
                 y + 22.0,
                 (bw * (row.tokens as f32 / max_t)).max(6.0),
-                7.0,
-                3.5,
-                prov.color.with_alpha(0.92 * alpha),
+                6.0,
+                3.0,
+                Color4::new(prov.color.r, prov.color.g, prov.color.b, 0.92 * alpha),
             );
         }
     }
@@ -350,23 +407,20 @@ pub fn hit_test(
     ui: &UiViewState,
 ) -> UiAction {
     if ui.usage_detail_idx.is_some() {
-        if RectDip::new(area.x + 12.0, area.y + 10.0, 62.0, 24.0).contains(x, y) {
+        let back = RectDip::new(area.x + 2.0, area.y + 4.0, 62.0, 24.0);
+        if back.contains(x, y) {
             return UiAction::SelectUsageDetail(None);
         }
         return UiAction::None;
     }
-    if RectDip::new(area.x + area.w - 86.0, area.y, 86.0, 22.0).contains(x, y) {
-        return UiAction::CycleUsagePeriod;
-    }
-    let cards = RectDip::new(area.x, area.y + 28.0, area.w, (area.h - 28.0).max(40.0));
+
     let count = snap.providers.len().min(4);
     if count == 0 {
         return UiAction::None;
     }
-    let gap = 10.0;
-    let col_w = (cards.w - gap * (count - 1) as f32) / count as f32;
+    let col_w = area.w / count as f32;
     for i in 0..count {
-        let r = RectDip::new(cards.x + i as f32 * (col_w + gap), cards.y, col_w, cards.h);
+        let r = RectDip::new(area.x + i as f32 * col_w, area.y, col_w, area.h);
         if r.contains(x, y) {
             return UiAction::SelectUsageDetail(Some(i));
         }

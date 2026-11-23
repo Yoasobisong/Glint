@@ -34,6 +34,11 @@ pub fn local_clock_hhmm() -> String {
     format!("{:02}:{:02}", st.wHour, st.wMinute)
 }
 
+pub fn local_clock_hhmmss() -> String {
+    let st = unsafe { GetLocalTime() };
+    format!("{:02}:{:02}:{:02}", st.wHour, st.wMinute, st.wSecond)
+}
+
 /// Checks whether a foreign foreground window covers the entire primary monitor (fullscreen game/video).
 pub fn is_foreground_fullscreen(own_hwnd: HWND, mon: MonitorGeometry) -> bool {
     unsafe {

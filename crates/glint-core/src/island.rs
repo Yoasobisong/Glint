@@ -55,16 +55,16 @@ impl PageKind {
         }
     }
 
-    /// Faithful BrimDeck expanded dimensions per page (760 DIP wide panels).
+    /// Faithful BrimDeck expanded dimensions per page (matching ControlGrid 800×300, Monitor/Hub 780, Usage/Agents 760).
     pub fn expanded_size_dip(self) -> (f32, f32) {
         match self {
-            PageKind::Controls => (760.0, 276.0),
-            PageKind::Monitor => (760.0, 344.0),
-            PageKind::Hub => (760.0, 316.0),
-            PageKind::Usage => (760.0, 296.0),
-            PageKind::Agents => (680.0, 272.0),
-            PageKind::Assistant => (520.0, 224.0),
-            PageKind::Music => (560.0, 214.0),
+            PageKind::Controls => (800.0, 300.0),
+            PageKind::Monitor => (780.0, 336.0),
+            PageKind::Hub => (780.0, 316.0),
+            PageKind::Usage => (760.0, 290.0),
+            PageKind::Agents => (760.0, 290.0),
+            PageKind::Assistant => (680.0, 260.0),
+            PageKind::Music => (560.0, 224.0),
         }
     }
 }
@@ -75,6 +75,8 @@ pub struct IslandMetrics {
     pub height_dip: f32,
     pub radius_top_dip: f32,
     pub radius_bottom_dip: f32,
+    /// Concave top shoulder radius in DIP (16.0 in Notch mode, 0.0 in Capsule mode).
+    pub shoulder_dip: f32,
     /// Smooth 0..1 tall factor matching BrimDeck's `GlassPaint.TallFactor(height)`.
     pub tall_factor: f32,
 }
@@ -132,12 +134,12 @@ pub struct IslandState {
 }
 
 impl IslandState {
-    pub const COLLAPSED_WIDTH: f32 = 238.0;
+    pub const COLLAPSED_WIDTH: f32 = 346.0;
     pub const COLLAPSED_HEIGHT: f32 = 34.0;
     pub const COLLAPSED_RADIUS: f32 = 17.0;
     pub const EXPANDED_RADIUS: f32 = 22.0;
-    pub const MAX_CANVAS_WIDTH: f32 = 816.0;
-    pub const MAX_CANVAS_HEIGHT: f32 = 396.0;
+    pub const MAX_CANVAS_WIDTH: f32 = 960.0;
+    pub const MAX_CANVAS_HEIGHT: f32 = 380.0;
 
     pub fn new(theme: ThemeKind, expanded_refraction: bool, music_page_enabled: bool) -> Self {
         Self {
@@ -202,6 +204,7 @@ impl IslandState {
         let h = self.height_spring.value.max(30.0);
         let r_bot = self.radius_spring.value.clamp(12.0, h * 0.5);
         let r_top = if self.notch_mode { 0.0 } else { r_bot };
+        let shoulder_dip = if self.notch_mode { 16.0 } else { 0.0 };
         let t = ((h - 92.0) / 168.0).clamp(0.0, 1.0);
         let tall = t * t * (3.0 - 2.0 * t);
         IslandMetrics {
@@ -209,6 +212,7 @@ impl IslandState {
             height_dip: h,
             radius_top_dip: r_top,
             radius_bottom_dip: r_bot,
+            shoulder_dip,
             tall_factor: tall,
         }
     }

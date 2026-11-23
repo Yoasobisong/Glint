@@ -19,6 +19,7 @@ cbuffer GlassUniforms : register(b0)
     float4 u_orb_col0;      // (r, g, b, pulse)
     float4 u_orb_col1;
     float4 u_orb_col2;
+    float4 u_shape;         // (shoulder_px, 0, 0, 0)
 };
 
 Texture2D u_backdrop : register(t0);
@@ -137,6 +138,68 @@ float4 evalDropletOrb(float2 px, float2 canvas, float scale, float4 orb, float4 
     return float4(saturate(out_rgb) * fa, fa);
 }
 
+// Evaluates exact BrimDeck IslandBorder SDF:
+// - When shoulder <= 0.5: smooth Capsule rounded rectangle (top radius u_radii.x, bottom u_radii.y)
+// - When shoulder > 0.5: signature top-edge Notch with concave outward-flaring shoulders (depth = shoulder * 7/16)
+float evalIslandSdf(float2 p_local, float2 rect_size, float r_top, float r_bot, float shoulder, out float2 out_normal)
+{
+    float2 half_size = rect_size * 0.5;
+    float2 q = p_local - half_size;
+    float s = clamp(shoulder, 0.0, min(rect_size.x * 0.25, rect_size.y * 0.5));
+
+    if (s <= 0.5)
+    {
+        float rad = (q.y > 0.0) ? r_bot : r_top;
+        rad = clamp(rad, 0.0, min(half_size.x, half_size.y));
+        float2 d = abs(q) - (half_size - rad);
+        float2 posD = max(d, 0.0);
+        float outLen = length(posD);
+        float sd = min(max(d.x, d.y), 0.0) + outLen - rad;
+        float2 edgeN = (d.x > d.y) ? float2(1.0, 0.0) : float2(0.0, 1.0);
+        float2 rawN = (outLen > 0.001) ? posD : edgeN;
+        float2 sgn = step(0.0, q) * 2.0 - 1.0;
+        out_normal = normalize(rawN) * sgn;
+        return sd;
+    }
+
+    // Concave notch: inner body width = rect_size.x - 2*s, flat top edge at y=0, bottom radius r_bot
+    float s_depth = s * (7.0 / 16.0);
+    float inner_half = max(half_size.x - s, 1.0);
+    float rb = clamp(r_bot, 0.0, min(inner_half, min(rect_size.y - s_depth, half_size.y)));
+    float rad = (q.y > 0.0) ? rb : 0.0;
+    float2 inner_half_sz = float2(inner_half, half_size.y);
+    float2 d = abs(q) - (inner_half_sz - rad);
+    float2 posD = max(d, 0.0);
+    float outLen = length(posD);
+    float sd_body = min(max(d.x, d.y), 0.0) + outLen - rad;
+    float2 edgeN = (d.x > d.y) ? float2(1.0, 0.0) : float2(0.0, 1.0);
+    float2 rawN = (outLen > 0.001) ? posD : edgeN;
+    float2 sgn = step(0.0, q) * 2.0 - 1.0;
+    out_normal = normalize(rawN) * sgn;
+
+    // Outward-flaring concave shoulders at top-left & top-right (0 <= y <= s_depth, inner_half <= |q.x| <= half_size.x)
+    float ax = abs(q.x);
+    if (p_local.y <= s_depth + 2.0 && ax >= inner_half - 1.0)
+    {
+        float cx = half_size.x;
+        float cy = s_depth;
+        float dx = max((cx - ax) / max(s, 0.001), 0.0);
+        float dy = max((cy - p_local.y) / max(s_depth, 0.001), 0.0);
+        float ell = length(float2(dx, dy));
+        float sd_curve = (1.0 - ell) * min(s, s_depth);
+        float sd_box = max(max(ax - half_size.x, -p_local.y), p_local.y - s_depth);
+        float sd_shoulder = max(sd_curve, sd_box);
+        if (sd_shoulder < sd_body)
+        {
+            sd_body = sd_shoulder;
+            float2 cn = float2(sgn.x * dx / max(s, 0.001), dy / max(s_depth, 0.001));
+            float cl = length(cn);
+            out_normal = (cl > 0.0001) ? (cn / cl) : float2(0.0, 1.0);
+        }
+    }
+    return sd_body;
+}
+
 float4 PSMain(VSOut i) : SV_Target
 {
     float2 canvas = max(u_canvas.xy, float2(1.0, 1.0));
@@ -149,14 +212,10 @@ float4 PSMain(VSOut i) : SV_Target
     float2 half_size = rect_size * 0.5;
     float2 p_local = px - rect_pos;
     float2 q = p_local - half_size;
+    float shoulder_px = u_shape.x;
 
-    float rad = (q.y > 0.0) ? u_radii.y : u_radii.x;
-    rad = clamp(rad, 0.0, min(half_size.x, half_size.y));
-
-    float2 d = abs(q) - (half_size - rad);
-    float2 posD = max(d, 0.0);
-    float outLen = length(posD);
-    float sd = min(max(d.x, d.y), 0.0) + outLen - rad;
+    float2 n2;
+    float sd = evalIslandSdf(p_local, rect_size, u_radii.x, u_radii.y, shoulder_px, n2);
 
     float is_glass = u_flags.x;
     float refraction_mix = saturate(u_radii.z);
@@ -174,11 +233,8 @@ float4 PSMain(VSOut i) : SV_Target
 
         if (u_flags.z <= 0.001)
             discard;
-        float2 qs = q - float2(0.0, 4.0 * scale);
-        float rads = (qs.y > 0.0) ? u_radii.y : u_radii.x;
-        rads = clamp(rads, 0.0, min(half_size.x, half_size.y));
-        float2 ds = abs(qs) - (half_size - rads);
-        float sds = min(max(ds.x, ds.y), 0.0) + length(max(ds, 0.0)) - rads;
+        float2 dummyN;
+        float sds = evalIslandSdf(p_local - float2(0.0, 4.0 * scale), rect_size, u_radii.x, u_radii.y, shoulder_px, dummyN);
         float shadow_a = exp(-max(0.0, sds) / (11.0 * scale)) * u_flags.z;
         if (shadow_a < 0.002)
             discard;
@@ -228,11 +284,6 @@ float4 PSMain(VSOut i) : SV_Target
 
     if (is_glass > 0.5)
     {
-        float2 edgeN = (d.x > d.y) ? float2(1.0, 0.0) : float2(0.0, 1.0);
-        float2 rawN = (outLen > 0.001) ? posD : edgeN;
-        float2 sgn = step(0.0, q) * 2.0 - 1.0;
-        float2 n2 = normalize(rawN) * sgn;
-
         float bevelW = min(lerp(18.0, 34.0, tall) * scale, min(half_size.x, half_size.y) * 0.82);
         float t = saturate(1.0 + sd / max(bevelW, 1.0));
         float t2 = t * t;

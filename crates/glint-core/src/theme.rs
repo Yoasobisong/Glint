@@ -14,6 +14,10 @@ impl Color4 {
         Self { r, g, b, a }
     }
 
+    pub const fn new(r: f32, g: f32, b: f32, a: f32) -> Self {
+        Self { r, g, b, a }
+    }
+
     pub const fn from_hex(hex: u32, alpha: f32) -> Self {
         let r = ((hex >> 16) & 0xFF) as f32 / 255.0;
         let g = ((hex >> 8) & 0xFF) as f32 / 255.0;

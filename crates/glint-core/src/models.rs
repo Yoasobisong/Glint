@@ -100,6 +100,10 @@ pub struct AgentSession {
     pub title: String,
     pub directory: String,
     pub model: String,
+    pub effort: String,
+    pub status_detail: String,
+    pub duration_sec: u64,
+    pub age_sec: u64,
     pub updated_epoch_sec: u64,
 }
 
@@ -127,6 +131,7 @@ pub enum PowerPlan {
     Saver,
     Balanced,
     Performance,
+    Ultimate,
 }
 
 impl PowerPlan {
@@ -134,7 +139,17 @@ impl PowerPlan {
         match self {
             PowerPlan::Saver => "节能",
             PowerPlan::Balanced => "平衡",
+            PowerPlan::Performance => "性能",
+            PowerPlan::Ultimate => "卓越",
+        }
+    }
+
+    pub fn full_label(self) -> &'static str {
+        match self {
+            PowerPlan::Saver => "节能模式",
+            PowerPlan::Balanced => "平衡模式",
             PowerPlan::Performance => "高性能",
+            PowerPlan::Ultimate => "卓越性能",
         }
     }
 }
@@ -147,11 +162,16 @@ pub struct ControlSnapshot {
     pub brightness_supported: bool,
     pub dark_mode_on: bool,
     pub keep_awake: bool,
+    pub airplane_on: bool,
+    pub hotspot_on: bool,
+    pub projection_label: String,
+    pub screen_timeout_label: String,
     pub mic_muted: bool,
     pub mic_available: bool,
     pub wifi_label: String,
     pub wifi_connected: bool,
     pub bluetooth_on: bool,
+    pub bt_connected_count: usize,
     pub power_plan: PowerPlan,
     pub audio_output: String,
     pub batteries: Vec<DeviceBattery>,
@@ -166,11 +186,16 @@ impl Default for ControlSnapshot {
             brightness_supported: false,
             dark_mode_on: true,
             keep_awake: false,
+            airplane_on: false,
+            hotspot_on: false,
+            projection_label: "仅电脑".to_string(),
+            screen_timeout_label: "从不".to_string(),
             mic_muted: false,
             mic_available: true,
-            wifi_label: "Wi-Fi".to_string(),
+            wifi_label: "WLAN".to_string(),
             wifi_connected: true,
             bluetooth_on: true,
+            bt_connected_count: 0,
             power_plan: PowerPlan::Balanced,
             audio_output: "默认扬声器".to_string(),
             batteries: Vec::new(),
@@ -338,6 +363,10 @@ pub struct ClipEntry {
     pub time_label: String,
     pub kind_label: String,
     pub pinned: bool,
+    pub is_image: bool,
+    pub image_w: u32,
+    pub image_h: u32,
+    pub image_bgra: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone)]
@@ -363,6 +392,7 @@ pub struct HubSnapshot {
 #[derive(Debug, Clone, Default)]
 pub struct AppSnapshot {
     pub clock_hhmm: String,
+    pub clock_hhmmss: String,
     pub audio: AudioSnapshot,
     pub agents: AgentSnapshot,
     pub controls: ControlSnapshot,

@@ -15,6 +15,10 @@ fn sample_data_with_two_agents() -> AppSnapshot {
                 title: "Refactor".into(),
                 directory: "Glint".into(),
                 model: "Claude".into(),
+                effort: String::new(),
+                status_detail: "思考中".into(),
+                duration_sec: 42,
+                age_sec: 4,
                 updated_epoch_sec: 100,
             },
             AgentSession {
@@ -24,6 +28,10 @@ fn sample_data_with_two_agents() -> AppSnapshot {
                 title: "Build".into(),
                 directory: "Glint".into(),
                 model: "Gemini".into(),
+                effort: String::new(),
+                status_detail: "执行工具".into(),
+                duration_sec: 65,
+                age_sec: 2,
                 updated_epoch_sec: 99,
             },
         ],
@@ -42,6 +50,10 @@ fn sample_data_with_two_agents() -> AppSnapshot {
         time_label: "23:40".into(),
         kind_label: "文本".into(),
         pinned: false,
+        is_image: false,
+        image_w: 0,
+        image_h: 0,
+        image_bgra: None,
     }];
     data
 }
@@ -141,18 +153,18 @@ fn hub_clipboard_and_localsend_controls_hit_test_cleanly() {
     let ui = UiViewState::default();
     let layout = compute_layout(&state, 0);
 
-    // Click first clipboard entry in left column
-    let (act_copy, _) =
+    // Click first clipboard card in left column -> PasteClip(0) (BrimDeck Ctrl+V auto-paste)
+    let (act_paste, _) =
         hit_test_click(&state, &data, &ui, layout.body.x + 40.0, layout.body.y + 50.0);
-    assert_eq!(act_copy, UiAction::CopyClip(0));
+    assert_eq!(act_paste, UiAction::PasteClip(0));
 
-    // Click LocalSend toggle pill at top-right of right column
+    // Click LocalSend toggle pill in BrimDeck top toolbar
     let (act_ls, _) = hit_test_click(
         &state,
         &data,
         &ui,
-        layout.body.x + layout.body.w - 50.0,
-        layout.body.y + 16.0,
+        layout.hub_localsend_btn.x + 24.0,
+        layout.hub_localsend_btn.y + 12.0,
     );
     assert_eq!(act_ls, UiAction::ToggleLocalSend);
 }

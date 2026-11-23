@@ -43,6 +43,10 @@ struct AsyncDeviceInfo {
 
 pub struct SystemControls {
     keep_awake: bool,
+    airplane_on: bool,
+    hotspot_on: bool,
+    projection_idx: usize,
+    screen_timeout_idx: usize,
     power_plan: PowerPlan,
     brightness: u8,
     brightness_supported: bool,
@@ -57,6 +61,10 @@ impl Default for SystemControls {
         let (bri, bri_ok) = read_ddc_brightness().unwrap_or((80, false));
         Self {
             keep_awake: false,
+            airplane_on: false,
+            hotspot_on: false,
+            projection_idx: 0,
+            screen_timeout_idx: 0,
             power_plan: PowerPlan::Balanced,
             brightness: bri,
             brightness_supported: bri_ok,
@@ -65,6 +73,9 @@ impl Default for SystemControls {
         }
     }
 }
+
+const PROJECTION_LABELS: [&str; 4] = ["仅电脑", "复制", "扩展", "仅第二屏"];
+const SCREEN_TIMEOUT_LABELS: [&str; 4] = ["从不", "5 分钟", "15 分钟", "30 分钟"];
 
 impl SystemControls {
     pub fn snapshot(
@@ -102,6 +113,7 @@ impl SystemControls {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default();
+        let bt_connected_count = info.bt_batteries.len();
         for bt in info.bt_batteries {
             if batteries.len() < 4 {
                 batteries.push(bt);
@@ -115,6 +127,10 @@ impl SystemControls {
             brightness_supported: self.brightness_supported,
             dark_mode_on: read_windows_dark_mode(),
             keep_awake: self.keep_awake,
+            airplane_on: self.airplane_on,
+            hotspot_on: self.hotspot_on,
+            projection_label: PROJECTION_LABELS[self.projection_idx].to_string(),
+            screen_timeout_label: SCREEN_TIMEOUT_LABELS[self.screen_timeout_idx].to_string(),
             mic_muted,
             mic_available,
             wifi_label: if !info.wifi_name.is_empty() {
@@ -124,10 +140,54 @@ impl SystemControls {
             },
             wifi_connected: info.wifi_connected,
             bluetooth_on: true,
+            bt_connected_count,
             power_plan: self.power_plan,
             audio_output: audio_output.to_string(),
             batteries,
         }
+    }
+
+    pub fn set_power_plan(&mut self, plan: PowerPlan) {
+        self.power_plan = plan;
+        let guid = match plan {
+            PowerPlan::Saver => "a1841308-3541-4fab-bc81-f71556f20b4a",
+            PowerPlan::Balanced => "381b4222-f694-41f0-9685-ff5bb260df2e",
+            PowerPlan::Performance => "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+            PowerPlan::Ultimate => "e9a42b02-d5df-448d-aa00-03f14749eb61",
+        };
+        let _ = Command::new("powercfg").args(["/setactive", guid]).spawn();
+    }
+
+    pub fn toggle_airplane(&mut self) {
+        Self::open_uri("ms-settings:network-airplanemode");
+    }
+
+    pub fn toggle_hotspot(&mut self) {
+        Self::open_uri("ms-settings:network-mobilehotspot");
+    }
+
+    pub fn cycle_projection(&mut self) {
+        self.projection_idx = (self.projection_idx + 1) % PROJECTION_LABELS.len();
+        let arg = match self.projection_idx {
+            0 => "/internal",
+            1 => "/clone",
+            2 => "/extend",
+            _ => "/external",
+        };
+        let _ = Command::new("DisplaySwitch.exe").arg(arg).spawn();
+    }
+
+    pub fn cycle_screen_timeout(&mut self) {
+        self.screen_timeout_idx = (self.screen_timeout_idx + 1) % SCREEN_TIMEOUT_LABELS.len();
+        let mins = match self.screen_timeout_idx {
+            0 => "0",
+            1 => "5",
+            2 => "15",
+            _ => "30",
+        };
+        let _ = Command::new("powercfg")
+            .args(["/change", "monitor-timeout-ac", mins])
+            .spawn();
     }
 
     pub fn toggle_dark_mode(&self) -> bool {
@@ -176,18 +236,14 @@ impl SystemControls {
     }
 
     pub fn cycle_power_plan(&mut self) -> PowerPlan {
-        self.power_plan = match self.power_plan {
+        let next = match self.power_plan {
             PowerPlan::Saver => PowerPlan::Balanced,
             PowerPlan::Balanced => PowerPlan::Performance,
-            PowerPlan::Performance => PowerPlan::Saver,
+            PowerPlan::Performance => PowerPlan::Ultimate,
+            PowerPlan::Ultimate => PowerPlan::Saver,
         };
-        let guid = match self.power_plan {
-            PowerPlan::Saver => "a1841308-3541-4fab-bc81-f71556f20b4a",
-            PowerPlan::Balanced => "381b4222-f694-41f0-9685-ff5bb260df2e",
-            PowerPlan::Performance => "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
-        };
-        let _ = Command::new("powercfg").args(["/setactive", guid]).spawn();
-        self.power_plan
+        self.set_power_plan(next);
+        next
     }
 
     pub fn open_uri(uri: &str) {

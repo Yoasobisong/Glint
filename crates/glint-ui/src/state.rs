@@ -1,9 +1,16 @@
-use glint_core::{MonitorDetailKind, PageKind, ProcessSort, UsagePeriod};
+use glint_core::{AgentProvider, MonitorDetailKind, PageKind, PowerPlan, ProcessSort, UsagePeriod};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SliderKind {
     Volume,
     Brightness,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentFilter {
+    All,
+    Active,
+    Ended,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -18,13 +25,19 @@ pub enum UiAction {
     Collapse,
     RippleOnly { u: f32, v: f32 },
 
-    // Control Center actions
+    // Control Center actions (BrimDeck 10x3 grid)
     ToggleDarkMode,
     ToggleKeepAwake,
     ToggleMicMute,
+    ToggleAirplane,
+    ToggleHotspot,
+    CycleProjection,
+    CycleScreenTimeout,
+    SetPowerPlan(PowerPlan),
     CyclePowerPlan,
     OpenWifiSettings,
     OpenBluetoothSettings,
+    OpenAudioOutputSettings,
     ToggleMute,
     SetVolume(u8),
     SetBrightness(u8),
@@ -42,6 +55,9 @@ pub enum UiAction {
     SelectUsageDetail(Option<usize>),
 
     // Transfer Hub actions
+    SetClipTab(bool),
+    ToggleHubSearch,
+    PasteClip(usize),
     CopyClip(usize),
     PinClip(usize),
     DeleteClip(usize),
@@ -49,11 +65,22 @@ pub enum UiAction {
     ToggleLocalSend,
     OpenStagedFile(usize),
     RemoveStagedFile(usize),
+    SendFileToPeer(usize),
 
-    // Music actions
+    // Agent Workbench actions
+    SetAgentFilter(AgentFilter),
+    ToggleAgentProvider(AgentProvider),
+    MarkAllAgentsRead,
+    AgentPrevPage,
+    AgentNextPage,
+    CopyAgentResume(usize),
+
+    // Music actions (shared by Control Center embedded Music card + Music page)
     MediaPrev,
     MediaPlayPause,
     MediaNext,
+    MediaRepeat,
+    MediaLike,
 }
 
 #[derive(Debug, Clone)]
@@ -68,8 +95,19 @@ pub struct UiViewState {
     pub usage_period: UsagePeriod,
     pub usage_detail_idx: Option<usize>,
     pub clip_scroll: usize,
+    pub clip_favorites_only: bool,
+    pub hub_searching: bool,
+    pub hub_query: String,
     pub copied_clip_id: Option<u64>,
     pub copied_toast_sec: f32,
+    pub agent_filter: AgentFilter,
+    pub agent_provider_filter: Option<AgentProvider>,
+    pub agent_recent_page: usize,
+    pub agents_read_before_epoch: u64,
+    pub music_repeat: bool,
+    pub music_liked: bool,
+    pub status_toast: Option<String>,
+    pub status_toast_sec: f32,
     pub hovered_pt: Option<(f32, f32)>,
 }
 
@@ -86,27 +124,57 @@ impl Default for UiViewState {
             usage_period: UsagePeriod::Week,
             usage_detail_idx: None,
             clip_scroll: 0,
+            clip_favorites_only: false,
+            hub_searching: false,
+            hub_query: String::new(),
             copied_clip_id: None,
             copied_toast_sec: 0.0,
+            agent_filter: AgentFilter::All,
+            agent_provider_filter: None,
+            agent_recent_page: 0,
+            agents_read_before_epoch: 0,
+            music_repeat: false,
+            music_liked: false,
+            status_toast: None,
+            status_toast_sec: 0.0,
             hovered_pt: None,
         }
     }
 }
 
 impl UiViewState {
+    pub fn show_toast(&mut self, msg: impl Into<String>) {
+        self.status_toast = Some(msg.into());
+        self.status_toast_sec = 1.6;
+    }
+
     pub fn tick(&mut self, dt_sec: f32) -> bool {
+        let mut active = false;
         if self.copied_toast_sec > 0.0 {
             self.copied_toast_sec = (self.copied_toast_sec - dt_sec).max(0.0);
             if self.copied_toast_sec <= 0.0 {
                 self.copied_clip_id = None;
-                return false;
+            } else {
+                active = true;
             }
-            return true;
         }
-        false
+        if self.status_toast_sec > 0.0 {
+            self.status_toast_sec = (self.status_toast_sec - dt_sec).max(0.0);
+            if self.status_toast_sec <= 0.0 {
+                self.status_toast = None;
+            } else {
+                active = true;
+            }
+        }
+        active
     }
 
     pub fn escape(&mut self) -> bool {
+        if self.hub_searching {
+            self.hub_searching = false;
+            self.hub_query.clear();
+            return true;
+        }
         if self.confirm_kill_pid.is_some() {
             self.confirm_kill_pid = None;
             return true;

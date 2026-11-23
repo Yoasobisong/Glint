@@ -10,13 +10,15 @@ pub struct IslandLayout {
     pub island: RectDip,
     pub radius_top: f32,
     pub radius_bot: f32,
+    pub shoulder: f32,
     pub toolbar_h: f32,
     pub switch_box: RectDip,
     pub tab_w: f32,
     pub tab_h: f32,
     pub tab_gap: f32,
-    pub refresh_btn: RectDip,
-    pub theme_btn: RectDip,
+    pub sync_btn: RectDip,
+    pub hub_localsend_btn: RectDip,
+    pub hub_search_btn: RectDip,
     pub settings_btn: RectDip,
     pub body: RectDip,
     pub hit_bounds: RectDip,
@@ -34,6 +36,47 @@ fn page_icon(page: PageKind) -> IconKind {
     }
 }
 
+/// Computes live positions `(cx, cy, radius)` for up to 3 independent circular Agent orbs:
+/// - Collapsed (`exp = 0`): horizontal row beside the pill (`r = 16.5`, step `41.0`)
+/// - Expanded (`exp = 1`): vertical stack beside the expanded dock (`ExpandedSide = 52.0`, `ExpandedGap = 12.0`)
+/// NEVER merged into a stadium/racetrack shape!
+fn compute_orb_geometries(
+    island: RectDip,
+    exp: f32,
+    count: usize,
+) -> [(f32, f32, f32); 3] {
+    let mut out = [(0.0_f32, 0.0_f32, 0.0_f32); 3];
+    let n = count.min(3);
+    if n == 0 {
+        return out;
+    }
+    let e = exp.clamp(0.0, 1.0);
+    let smooth_e = e * e * (3.0 - 2.0 * e);
+
+    // Expanded vertical stack metrics (matching BrimDeck AgentDock.cs)
+    let exp_side = 52.0_f32;
+    let exp_gap = 12.0_f32;
+    let stack_h = n as f32 * exp_side + (n.saturating_sub(1) as f32) * exp_gap;
+    let top_offset = ((island.h - stack_h) * 0.36).clamp(16.0, (island.h - stack_h - 16.0).max(16.0));
+
+    for (i, slot) in out.iter_mut().take(n).enumerate() {
+        let col_cx = island.x + island.w + 8.0 + 17.0 + i as f32 * 41.0;
+        let col_cy = island.y + island.h * 0.5;
+        let col_r = 16.5_f32;
+
+        let exp_cx = island.x + island.w + 12.0 + exp_side * 0.5;
+        let exp_cy = island.y + top_offset + exp_side * 0.5 + i as f32 * (exp_side + exp_gap);
+        let exp_r = 25.0_f32;
+
+        *slot = (
+            col_cx + (exp_cx - col_cx) * smooth_e,
+            col_cy + (exp_cy - col_cy) * smooth_e,
+            col_r + (exp_r - col_r) * smooth_e,
+        );
+    }
+    out
+}
+
 pub fn compute_layout(state: &IslandState, active_agent_orbs: usize) -> IslandLayout {
     let m = state.metrics();
     let x = (IslandState::MAX_CANVAS_WIDTH - m.width_dip) * 0.5;
@@ -46,45 +89,52 @@ pub fn compute_layout(state: &IslandState, active_agent_orbs: usize) -> IslandLa
     let tab_gap = 1.0;
     let pages = state.visible_pages().len() as f32;
     let switch_w = pages * tab_w + (pages - 1.0).max(0.0) * tab_gap + 4.0;
-    let switch_box = RectDip::new(island.x + 10.0, island.y + 4.0, switch_w, 28.0);
+    let side_inset = if state.notch_mode { 20.0 } else { 12.0 };
+    let switch_box = RectDip::new(island.x + side_inset, island.y + 5.0, switch_w, 28.0);
 
-    let btn_w = 26.0;
-    let btn_h = 24.0;
     let btn_y = island.y + 6.0;
-    let settings_btn = RectDip::new(island.x + island.w - 12.0 - btn_w, btn_y, btn_w, btn_h);
-    let theme_btn = RectDip::new(settings_btn.x - 4.0 - btn_w, btn_y, btn_w, btn_h);
-    let refresh_btn = RectDip::new(theme_btn.x - 4.0 - btn_w, btn_y, btn_w, btn_h);
+    let settings_btn = RectDip::new(island.x + island.w - side_inset - 26.0, btn_y, 26.0, 24.0);
+    let sync_btn = RectDip::new(settings_btn.x - 6.0 - 26.0, btn_y, 26.0, 24.0);
+    let hub_search_btn = RectDip::new(settings_btn.x - 4.0 - 26.0, btn_y, 26.0, 24.0);
+    let hub_localsend_btn = RectDip::new(hub_search_btn.x - 6.0 - 92.0, btn_y, 92.0, 24.0);
 
     let body = RectDip::new(
-        island.x + 10.0,
+        island.x + 14.0,
         island.y + toolbar_h + 2.0,
-        (island.w - 20.0).max(40.0),
-        (island.h - toolbar_h - 12.0).max(20.0),
+        (island.w - 28.0).max(40.0),
+        (island.h - toolbar_h - 14.0).max(20.0),
     );
 
-    let orb_count = if !state.expanded {
-        active_agent_orbs.min(3)
-    } else {
-        0
-    };
-    let extra_w = if orb_count > 0 {
-        8.0 + orb_count as f32 * 41.0
-    } else {
-        0.0
-    };
-    let hit_bounds = RectDip::new(island.x, island.y, island.w + extra_w, island.h);
+    let orb_count = active_agent_orbs.min(3);
+    let mut hit_right = island.x + island.w;
+    let mut hit_bottom = island.y + island.h;
+    if orb_count > 0 {
+        let geos = compute_orb_geometries(island, state.expand_progress(), orb_count);
+        for (cx, cy, r) in geos.iter().take(orb_count) {
+            hit_right = hit_right.max(cx + r + 4.0);
+            hit_bottom = hit_bottom.max(cy + r + 4.0);
+        }
+    }
+    let hit_bounds = RectDip::new(
+        island.x,
+        island.y,
+        hit_right - island.x,
+        hit_bottom - island.y,
+    );
 
     IslandLayout {
         island,
         radius_top: m.radius_top_dip,
         radius_bot: m.radius_bottom_dip,
+        shoulder: m.shoulder_dip,
         toolbar_h,
         switch_box,
         tab_w,
         tab_h,
         tab_gap,
-        refresh_btn,
-        theme_btn,
+        sync_btn,
+        hub_localsend_btn,
+        hub_search_btn,
         settings_btn,
         body,
         hit_bounds,
@@ -92,7 +142,7 @@ pub fn compute_layout(state: &IslandState, active_agent_orbs: usize) -> IslandLa
 }
 
 /// Builds GPU spherical droplet uniforms for up to 3 independent floating Agent orbs
-/// right beside the collapsed pill (real GPU refraction + RGB prism dispersion!).
+/// in BOTH collapsed (horizontal row) AND expanded (vertical stack) states!
 pub fn compute_orb_uniforms(
     state: &IslandState,
     data: &AppSnapshot,
@@ -100,10 +150,6 @@ pub fn compute_orb_uniforms(
     time_sec: f32,
 ) -> [DropletOrbUniform; 3] {
     let mut out = [DropletOrbUniform::default(); 3];
-    let pill_alpha = (1.0 - state.expand_progress() * 2.4).clamp(0.0, 1.0);
-    if pill_alpha <= 0.01 {
-        return out;
-    }
     let active: Vec<_> = data
         .agents
         .sessions
@@ -114,16 +160,16 @@ pub fn compute_orb_uniforms(
         return out;
     }
     let layout = compute_layout(state, active.len());
-    let cy = layout.island.y + layout.island.h * 0.5;
+    let geos = compute_orb_geometries(layout.island, state.expand_progress(), active.len());
     for (i, sess) in active.iter().take(3).enumerate() {
-        let cx = layout.island.x + layout.island.w + 8.0 + 17.0 + i as f32 * 41.0;
+        let (cx, cy, r) = geos[i];
         let accent = sess.phase.accent_override(sess.provider);
-        let pulse = (time_sec * 3.4 + i as f32 * 1.1).sin() * 0.5 + 0.5;
+        let pulse = (time_sec * 3.2 + i as f32 * 1.1).sin() * 0.5 + 0.5;
         out[i] = DropletOrbUniform {
             cx_px: cx * scale,
             cy_px: cy * scale,
-            radius_px: 16.5 * scale,
-            alpha: pill_alpha,
+            radius_px: r * scale,
+            alpha: 1.0,
             r: accent.r,
             g: accent.g,
             b: accent.b,
@@ -139,14 +185,14 @@ pub fn hit_test_point(state: &IslandState, data: &AppSnapshot, x: f32, y: f32) -
     if layout.island.contains(x, y) {
         return true;
     }
-    if !state.expanded && active_orbs > 0 {
+    if active_orbs > 0 {
         let count = active_orbs.min(3);
-        let cy = layout.island.y + layout.island.h * 0.5;
-        for i in 0..count {
-            let cx = layout.island.x + layout.island.w + 8.0 + 17.0 + i as f32 * 41.0;
+        let geos = compute_orb_geometries(layout.island, state.expand_progress(), count);
+        for (cx, cy, r) in geos.iter().take(count) {
             let dx = x - cx;
             let dy = y - cy;
-            if dx * dx + dy * dy <= 18.0 * 18.0 {
+            let hit_r = r + 3.0;
+            if dx * dx + dy * dy <= hit_r * hit_r {
                 return true;
             }
         }
@@ -162,13 +208,13 @@ pub fn handle_wheel(
     delta_steps: i32,
 ) {
     if state.expanded {
-        let layout = compute_layout(state, 0);
+        let layout = compute_layout(state, data.agents.active_count());
         if let Some((hx, hy)) = ui.hovered_pt {
             if state.current_page == PageKind::Monitor
                 && ui.monitor_detail.is_none()
                 && views::monitor::process_list_rect(layout.body).contains(hx, hy)
             {
-                let max_scroll = data.monitor.top_cpu_procs.len().saturating_sub(6);
+                let max_scroll = data.monitor.top_cpu_procs.len().saturating_sub(7);
                 ui.proc_scroll =
                     (ui.proc_scroll as isize + delta_steps as isize).clamp(0, max_scroll as isize)
                         as usize;
@@ -177,7 +223,7 @@ pub fn handle_wheel(
             if state.current_page == PageKind::Hub
                 && views::hub::clip_list_rect(layout.body).contains(hx, hy)
             {
-                let max_scroll = data.hub.clips.len().saturating_sub(6);
+                let max_scroll = data.hub.clips.len().saturating_sub(3);
                 ui.clip_scroll =
                     (ui.clip_scroll as isize + delta_steps as isize).clamp(0, max_scroll as isize)
                         as usize;
@@ -188,12 +234,12 @@ pub fn handle_wheel(
     state.step_page_wheel(delta_steps as isize);
 }
 
-pub fn hit_test_drag(state: &IslandState, _ui: &UiViewState, x: f32, y: f32) -> Option<UiAction> {
+pub fn hit_test_drag(state: &IslandState, ui: &UiViewState, x: f32, y: f32) -> Option<UiAction> {
     if !state.expanded || state.current_page != PageKind::Controls {
         return None;
     }
     let layout = compute_layout(state, 0);
-    let (act, _) = views::controls::hit_test(layout.body, x, y, true);
+    let (act, _) = views::controls::hit_test(layout.body, x, y, ui.dragging_slider);
     if act != UiAction::None {
         Some(act)
     } else {
@@ -211,14 +257,14 @@ pub fn hit_test_click(
     let active_orbs = data.agents.active_count();
     let layout = compute_layout(state, active_orbs);
 
-    if !state.expanded && active_orbs > 0 {
+    if active_orbs > 0 {
         let count = active_orbs.min(3);
-        let cy = layout.island.y + layout.island.h * 0.5;
-        for i in 0..count {
-            let cx = layout.island.x + layout.island.w + 8.0 + 17.0 + i as f32 * 41.0;
+        let geos = compute_orb_geometries(layout.island, state.expand_progress(), count);
+        for (cx, cy, r) in geos.iter().take(count) {
             let dx = x - cx;
             let dy = y - cy;
-            if dx * dx + dy * dy <= 18.0 * 18.0 {
+            let hit_r = r + 3.0;
+            if dx * dx + dy * dy <= hit_r * hit_r {
                 return (UiAction::OpenAgentsFromOrb, None);
             }
         }
@@ -234,6 +280,7 @@ pub fn hit_test_click(
         return (UiAction::ExpandFromPill { u, v }, None);
     }
 
+    // Page switch capsule buttons
     for (idx, &page) in state.visible_pages().iter().enumerate() {
         let tx = layout.switch_box.x + 2.0 + idx as f32 * (layout.tab_w + layout.tab_gap);
         let tr = RectDip::new(tx, layout.switch_box.y + 2.0, layout.tab_w, layout.tab_h);
@@ -242,20 +289,26 @@ pub fn hit_test_click(
         }
     }
 
+    // Context-aware right toolbar buttons (exact BrimDeck MainWindow.xaml)
     if layout.settings_btn.contains(x, y) {
         return (UiAction::OpenSettings, None);
     }
-    if layout.theme_btn.contains(x, y) {
-        return (UiAction::CycleTheme, None);
-    }
-    if layout.refresh_btn.contains(x, y) {
+    if state.current_page == PageKind::Usage && layout.sync_btn.contains(x, y) {
         return (UiAction::RefreshAll, None);
+    }
+    if state.current_page == PageKind::Hub {
+        if layout.hub_search_btn.contains(x, y) {
+            return (UiAction::ToggleHubSearch, None);
+        }
+        if layout.hub_localsend_btn.contains(x, y) {
+            return (UiAction::ToggleLocalSend, None);
+        }
     }
 
     if layout.body.contains(x, y) {
         match state.current_page {
             PageKind::Controls => {
-                let (act, slider) = views::controls::hit_test(layout.body, x, y, false);
+                let (act, slider) = views::controls::hit_test(layout.body, x, y, None);
                 if act != UiAction::None {
                     return (act, slider);
                 }
@@ -278,13 +331,19 @@ pub fn hit_test_click(
                     return (act, None);
                 }
             }
+            PageKind::Agents => {
+                let act = views::agents::hit_test(layout.body, x, y, &data.agents, ui);
+                if act != UiAction::None {
+                    return (act, None);
+                }
+            }
             PageKind::Music => {
                 let act = views::music::hit_test(layout.body, x, y);
                 if act != UiAction::None {
                     return (act, None);
                 }
             }
-            PageKind::Agents | PageKind::Assistant => {}
+            PageKind::Assistant => {}
         }
     }
 
@@ -312,17 +371,18 @@ pub fn draw_island_ui(
         .collect();
     let layout = compute_layout(state, active_agents.len());
     let palette = state.theme.palette();
+    let is_glass = state.theme.is_glass();
+    let is_light = state.theme.is_light();
     let exp = state.expand_progress();
 
     // 1. Collapsed-only LocalSend Transfer Conduit OR Audio Plasma Wave (~180 ms smooth dissolve on expand)
     if !state.expanded && data.hub.transfer_progress.is_some() {
-        let mut conduit_wave = glint_core::WaveDissolveState {
+        let conduit_wave = glint_core::WaveDissolveState {
             opacity: 1.0,
-            phase: (time_sec * 4.2) % std::f32::consts::TAU,
-            energy: 0.78,
-            levels: [0.65, 0.82, 0.90, 0.78, 0.85, 0.70],
+            energy: 0.85,
+            phase: time_sec * 4.2,
+            levels: [0.55, 0.78, 0.92, 0.80, 0.65, 0.50],
         };
-        let _ = &mut conduit_wave;
         draw_audio_wave(
             factory,
             d2d,
@@ -332,9 +392,9 @@ pub fn draw_island_ui(
             layout.island.h,
             layout.radius_bot,
             &conduit_wave,
-            Color4::from_hex(0x38B6FF, 1.0),
+            Color4::from_hex(0x38D5FF, 1.0),
         );
-    } else if state.wave.is_visible() {
+    } else if state.wave.opacity > 0.005 {
         draw_audio_wave(
             factory,
             d2d,
@@ -348,181 +408,401 @@ pub fn draw_island_ui(
         );
     }
 
-    // 2. Collapsed pill foreground + provider glyph over GPU-refracted independent Agent droplets
+    // 2. Collapsed pill BrimDeck compact telemetry strip (matches user screenshot!)
     let pill_alpha = (1.0 - exp * 2.4).clamp(0.0, 1.0);
     if pill_alpha > 0.01 {
-        draw_collapsed_pill(
-            painter,
-            &layout,
-            state,
-            data,
-            &palette,
-            wave_color,
-            pill_alpha,
-        );
+        draw_collapsed_pill_content(painter, layout.island, state, data, &palette, pill_alpha);
+    }
 
-        // The 3D spherical glass body + RGB refraction is rendered by `liquid_glass.hlsl`;
-        // Direct2D draws only the crisp glyph cleanly centered inside each independent orb!
-        if !active_agents.is_empty() {
-            let cy = layout.island.y + layout.island.h * 0.5;
-            for (i, sess) in active_agents.iter().take(3).enumerate() {
-                let cx = layout.island.x + layout.island.w + 8.0 + 17.0 + i as f32 * 41.0;
-                let glyph = if i == 2 && active_agents.len() > 3 {
-                    format!("+{}", active_agents.len() - 2)
-                } else {
-                    sess.provider.glyph().to_string()
-                };
-                painter.draw_text(
-                    &glyph,
-                    cx - 14.0,
-                    cy - 10.0,
-                    28.0,
-                    20.0,
-                    TextStyle::TabLabel,
-                    palette.text_primary.with_alpha(pill_alpha),
-                );
+    // 3. Expanded BrimDeck toolbar + smooth QuarticEase Out page cross-fade/slide
+    let exp_alpha = ((exp - 0.18) / 0.82).clamp(0.0, 1.0);
+    if exp_alpha > 0.01 {
+        draw_toolbar(painter, &layout, state, data, ui, &palette, exp_alpha);
+
+        painter.push_clip(
+            layout.body.x - 4.0,
+            layout.body.y - 2.0,
+            layout.body.w + 8.0,
+            layout.body.h + 6.0,
+        );
+        if let Some(tr) = state.transition {
+            let p = tr.eased_progress();
+            let shift = 16.0;
+            let from_alpha = (1.0 - p) * exp_alpha;
+            let to_alpha = p * exp_alpha;
+            if from_alpha > 0.01 {
+                let mut r = layout.body;
+                r.x -= tr.direction * p * shift;
+                draw_page(painter, tr.from, r, data, &palette, ui, wave_color, is_glass, is_light, time_sec, from_alpha);
             }
+            if to_alpha > 0.01 {
+                let mut r = layout.body;
+                r.x += tr.direction * (1.0 - p) * shift;
+                draw_page(painter, tr.to, r, data, &palette, ui, wave_color, is_glass, is_light, time_sec, to_alpha);
+            }
+        } else {
+            draw_page(
+                painter,
+                state.current_page,
+                layout.body,
+                data,
+                &palette,
+                ui,
+                wave_color,
+                is_glass,
+                is_light,
+                time_sec,
+                exp_alpha,
+            );
+        }
+        painter.pop_clip();
+
+        // Subtle floating status toast (e.g. "已粘贴" / "已复制恢复命令")
+        if let Some(msg) = ui.status_toast.as_deref() {
+            let toast_a = (ui.status_toast_sec / 0.35).clamp(0.0, 1.0) * exp_alpha;
+            let tw = (msg.chars().count() as f32 * 11.0 + 26.0).clamp(86.0, 220.0);
+            let tx = layout.island.x + (layout.island.w - tw) * 0.5;
+            let ty = layout.island.y + layout.island.h - 34.0;
+            painter.fill_round_rect(tx, ty, tw, 24.0, 12.0, palette.accent.with_alpha(0.92 * toast_a));
+            painter.draw_text(
+                msg,
+                tx,
+                ty,
+                tw,
+                24.0,
+                TextStyle::CaptionCenter,
+                Color4::new(1.0, 1.0, 1.0, toast_a),
+            );
         }
     }
 
-    // 3. Expanded BrimDeck toolbar + directional cross-fading page body
-    let body_alpha = ((exp - 0.16) / 0.84).clamp(0.0, 1.0);
-    if body_alpha > 0.01 {
-        draw_brimdeck_toolbar(painter, &layout, state, data, &palette, ui, body_alpha);
-        draw_expanded_body(
-            painter,
-            &layout,
-            state,
-            data,
-            &palette,
-            ui,
-            wave_color,
-            time_sec,
-            body_alpha,
-        );
+    // 4. Independent circular Agent droplet orb overlays (rendered in BOTH collapsed horizontal & expanded vertical!)
+    if !active_agents.is_empty() {
+        let geos = compute_orb_geometries(layout.island, exp, active_agents.len());
+        for (i, sess) in active_agents.iter().take(3).enumerate() {
+            let (cx, cy, r) = geos[i];
+            let accent = sess.phase.accent_override(sess.provider);
+            // Animated subtle activity arc inside the glass sphere
+            let arc_frac = if sess.phase == glint_core::AgentPhase::Approval {
+                1.0
+            } else {
+                0.28 + 0.52 * ((time_sec * 1.4 + i as f32 * 0.9).sin() * 0.5 + 0.5)
+            };
+            painter.draw_ring(
+                cx,
+                cy,
+                r - 4.0,
+                if exp > 0.5 { 2.2 } else { 1.6 },
+                arc_frac,
+                Color4::new(1.0, 1.0, 1.0, 0.14),
+                accent.with_alpha(0.92),
+            );
+            painter.draw_text(
+                sess.provider.glyph(),
+                cx - 12.0,
+                cy - 10.0,
+                24.0,
+                20.0,
+                if exp > 0.5 { TextStyle::BodyCenter } else { TextStyle::TabLabel },
+                Color4::new(1.0, 1.0, 1.0, 0.96),
+            );
+        }
     }
 }
 
-fn draw_collapsed_pill(
+fn draw_collapsed_pill_content(
     painter: &mut UiPainter<'_>,
-    layout: &IslandLayout,
+    r: RectDip,
     state: &IslandState,
     data: &AppSnapshot,
     palette: &ThemePalette,
-    wave_color: Color4,
     alpha: f32,
 ) {
-    let cy = layout.island.y + layout.island.h * 0.5;
-    let dot_col = if data.hub.transfer_progress.is_some() {
-        Color4::from_hex(0x38B6FF, 1.0)
-    } else if state.wave.is_visible() {
-        wave_color
-    } else if data.agents.active_count() > 0 {
-        palette.codex
-    } else {
-        palette.accent
-    };
-    painter.fill_circle(
-        layout.island.x + 17.0,
-        cy,
-        5.0,
-        dot_col.with_alpha(0.22 * alpha),
-    );
-    painter.fill_circle(
-        layout.island.x + 17.0,
-        cy,
-        2.6,
-        dot_col.with_alpha(0.95 * alpha),
-    );
+    let pad_x = if state.notch_mode { 22.0 } else { 12.0 };
+    let cy = r.y + r.h * 0.5;
 
-    // Center readout: live LocalSend transfer -> SMTC playing title -> live clock HH:mm
-    let center_text = if let Some(prog) = data.hub.transfer_progress {
-        format!("{} {:.0}%", data.hub.transfer_label, prog * 100.0)
-    } else if data.audio.has_session && data.audio.playing && !data.audio.title.is_empty() {
-        let t: String = data.audio.title.chars().take(14).collect();
-        t
-    } else {
-        data.clock_hhmm.clone()
-    };
+    // Priority 1: Live LocalSend transfer conduit notice inside pill
+    if let Some(prog) = data.hub.transfer_progress {
+        painter.draw_icon(
+            IconKind::LocalSend,
+            r.x + pad_x,
+            cy - 7.5,
+            15.0,
+            Color4::from_hex(0x38D5FF, alpha),
+        );
+        painter.draw_text(
+            &data.hub.transfer_label,
+            r.x + pad_x + 20.0,
+            r.y,
+            r.w - pad_x * 2.0 - 70.0,
+            r.h,
+            TextStyle::PillTitle,
+            palette.text_primary.with_alpha(alpha),
+        );
+        painter.draw_text(
+            &format!("{:.0}%", prog * 100.0),
+            r.x + r.w - pad_x - 48.0,
+            r.y,
+            48.0,
+            r.h,
+            TextStyle::BodyRight,
+            Color4::from_hex(0x55E2FF, alpha),
+        );
+        return;
+    }
 
-    painter.draw_text(
-        &center_text,
-        layout.island.x + 28.0,
-        layout.island.y,
-        layout.island.w - 72.0,
-        layout.island.h,
-        TextStyle::ClockCenter,
-        palette.text_primary.with_alpha(palette.text_primary.a * alpha),
-    );
+    // Priority 2: Compact telemetry strip matching user's real BrimDeck screenshot:
+    // [A ring] [C ring + %] [G ring + %] [M ring + ↓net] [Battery ring] [EQ dots] [Clock HH:mm:ss]
+    let mut x = r.x + pad_x;
+    let ring_r = 7.5_f32;
+    let track = palette.track.with_alpha(0.70 * alpha);
 
-    // Compact right telemetry badge (CPU %)
-    let cpu = data.monitor.cpu_percent;
-    let cpu_col = if cpu >= 90.0 {
+    // 1. Quota mini ring (Antigravity / highest active provider)
+    if let Some(first_prov) = data.usage.providers.first() {
+        let qf = first_prov.quota_fraction.unwrap_or(0.15).clamp(0.05, 1.0);
+        painter.draw_ring(x + ring_r, cy, ring_r, 2.0, qf, track, first_prov.color.with_alpha(alpha));
+        let letter = first_prov.name.chars().next().unwrap_or('A').to_string();
+        painter.draw_text(
+            &letter,
+            x,
+            cy - 7.0,
+            ring_r * 2.0,
+            14.0,
+            TextStyle::MicroCenter,
+            palette.text_primary.with_alpha(0.9 * alpha),
+        );
+        x += ring_r * 2.0 + 10.0;
+    }
+
+    // 2. CPU mini ring (C) + percent
+    let cpu_col = if data.monitor.cpu_percent >= 85.0 {
         palette.critical
-    } else if cpu >= 75.0 {
+    } else if data.monitor.cpu_percent >= 65.0 {
         palette.warning
     } else {
-        palette.text_muted
+        Color4::from_hex(0x4ADE80, 1.0)
+    };
+    painter.draw_ring(
+        x + ring_r,
+        cy,
+        ring_r,
+        2.0,
+        (data.monitor.cpu_percent / 100.0).clamp(0.04, 1.0),
+        track,
+        cpu_col.with_alpha(alpha),
+    );
+    painter.draw_text(
+        "C",
+        x,
+        cy - 7.0,
+        ring_r * 2.0,
+        14.0,
+        TextStyle::MicroCenter,
+        palette.text_primary.with_alpha(0.9 * alpha),
+    );
+    x += ring_r * 2.0 + 4.0;
+    painter.draw_text(
+        &format!("{:.0}%", data.monitor.cpu_percent),
+        x,
+        r.y,
+        30.0,
+        r.h,
+        TextStyle::Caption,
+        palette.text_primary.with_alpha(0.92 * alpha),
+    );
+    x += 30.0;
+
+    // 3. GPU mini ring (G) + percent
+    let gpu_pct = data
+        .monitor
+        .gpus
+        .first()
+        .map(|g| g.util_percent)
+        .unwrap_or(data.monitor.gpu_percent);
+    painter.draw_ring(
+        x + ring_r,
+        cy,
+        ring_r,
+        2.0,
+        (gpu_pct / 100.0).clamp(0.04, 1.0),
+        track,
+        Color4::from_hex(0x4ADE80, alpha),
+    );
+    painter.draw_text(
+        "G",
+        x,
+        cy - 7.0,
+        ring_r * 2.0,
+        14.0,
+        TextStyle::MicroCenter,
+        palette.text_primary.with_alpha(0.9 * alpha),
+    );
+    x += ring_r * 2.0 + 4.0;
+    painter.draw_text(
+        &format!("{:.0}%", gpu_pct),
+        x,
+        r.y,
+        28.0,
+        r.h,
+        TextStyle::Caption,
+        palette.text_primary.with_alpha(0.92 * alpha),
+    );
+    x += 28.0;
+
+    // 4. Memory ring (M) + live net down
+    let mem_col = if data.monitor.mem_percent >= 88.0 {
+        palette.critical
+    } else if data.monitor.mem_percent >= 72.0 {
+        palette.warning
+    } else {
+        Color4::from_hex(0xA3E635, 1.0)
+    };
+    painter.draw_ring(
+        x + ring_r,
+        cy,
+        ring_r,
+        2.0,
+        (data.monitor.mem_percent / 100.0).clamp(0.04, 1.0),
+        track,
+        mem_col.with_alpha(alpha),
+    );
+    painter.draw_text(
+        "M",
+        x,
+        cy - 7.0,
+        ring_r * 2.0,
+        14.0,
+        TextStyle::MicroCenter,
+        palette.text_primary.with_alpha(0.9 * alpha),
+    );
+    x += ring_r * 2.0 + 5.0;
+    let net_txt = if data.monitor.net_down_kbps >= 1024.0 {
+        format!("↓{:.1}M", data.monitor.net_down_kbps / 1024.0)
+    } else {
+        format!("↓{:.0}K", data.monitor.net_down_kbps)
     };
     painter.draw_text(
-        &format!("{:.0}%", cpu),
-        layout.island.x + layout.island.w - 44.0,
-        layout.island.y,
-        32.0,
-        layout.island.h,
-        TextStyle::CaptionRight,
-        cpu_col.with_alpha(cpu_col.a * alpha),
+        &net_txt,
+        x,
+        r.y,
+        44.0,
+        r.h,
+        TextStyle::Caption,
+        Color4::from_hex(0x4ADE80, 0.92 * alpha),
+    );
+    x += 44.0;
+
+    // 5. Device battery ring (if any Bluetooth/laptop battery present)
+    if let Some(bat) = data.controls.batteries.first() {
+        let bat_col = if bat.percent <= 20 {
+            palette.warning
+        } else {
+            Color4::from_hex(0x22C55E, 1.0)
+        };
+        painter.draw_ring(
+            x + ring_r,
+            cy,
+            ring_r,
+            2.0,
+            bat.percent as f32 / 100.0,
+            track,
+            bat_col.with_alpha(alpha),
+        );
+        let ic = if bat.name.to_ascii_lowercase().contains("mouse") || bat.name.contains("鼠标") {
+            IconKind::Mouse
+        } else {
+            IconKind::Headphones
+        };
+        painter.draw_icon(ic, x + 3.0, cy - 4.5, 9.0, palette.text_primary.with_alpha(0.92 * alpha));
+        x += ring_r * 2.0 + 8.0;
+    }
+
+    // 6. Subtle equalizer dots (when audio is silent; plasma wave takes over when audio plays!)
+    let clock_w = 56.0_f32;
+    let clock_x = r.x + r.w - pad_x - clock_w;
+    if state.wave.opacity < 0.08 && clock_x - x >= 34.0 {
+        let dots_x = x + 2.0;
+        let max_dots = (((clock_x - dots_x - 8.0) / 5.5).floor() as usize).min(6);
+        for d in 0..max_dots {
+            painter.fill_circle(
+                dots_x + d as f32 * 5.5,
+                cy,
+                1.5,
+                palette.text_muted.with_alpha(0.55 * alpha),
+            );
+        }
+    }
+
+    // 7. Styled BrimDeck clock (HH:mm:ss in warm rose-lavender tint)
+    let clock_str = if !data.clock_hhmmss.is_empty() {
+        &data.clock_hhmmss
+    } else {
+        &data.clock_hhmm
+    };
+    let clock_col = if state.theme.is_light() {
+        Color4::from_hex(0x6D4AFF, alpha)
+    } else {
+        Color4::from_hex(0xEAA4C8, alpha)
+    };
+    painter.draw_text(
+        clock_str,
+        clock_x,
+        r.y,
+        clock_w,
+        r.h,
+        TextStyle::BodyRight,
+        clock_col,
     );
 }
 
-fn draw_brimdeck_toolbar(
+fn draw_toolbar(
     painter: &mut UiPainter<'_>,
     layout: &IslandLayout,
     state: &IslandState,
     data: &AppSnapshot,
-    palette: &ThemePalette,
     ui: &UiViewState,
+    palette: &ThemePalette,
     alpha: f32,
 ) {
-    let sw = layout.switch_box;
+    let sb = layout.switch_box;
     painter.fill_round_rect(
-        sw.x,
-        sw.y,
-        sw.w,
-        sw.h,
-        8.0,
-        palette.switch_fill.with_alpha(palette.switch_fill.a * alpha),
+        sb.x,
+        sb.y,
+        sb.w,
+        sb.h,
+        9.0,
+        palette.card_fill.with_alpha(palette.card_fill.a * alpha),
+    );
+    painter.stroke_round_rect(
+        sb.x,
+        sb.y,
+        sb.w,
+        sb.h,
+        9.0,
+        0.75,
+        palette.card_border.with_alpha(palette.card_border.a * alpha),
     );
 
+    // Gliding capsule under active tab (unified QuarticEase Out, ZERO ripples)
     let cap_pos = state.capsule_position();
-    let cap_x = sw.x + 2.0 + cap_pos * (layout.tab_w + layout.tab_gap);
+    let cap_x = sb.x + 2.0 + cap_pos * (layout.tab_w + layout.tab_gap);
     painter.fill_round_rect(
         cap_x,
-        sw.y + 2.0,
+        sb.y + 2.0,
         layout.tab_w,
         layout.tab_h,
-        6.0,
+        7.0,
         palette.pill_fill.with_alpha(palette.pill_fill.a * alpha),
     );
 
     for (idx, &page) in state.visible_pages().iter().enumerate() {
-        let tx = sw.x + 2.0 + idx as f32 * (layout.tab_w + layout.tab_gap);
-        let tr = RectDip::new(tx, sw.y + 2.0, layout.tab_w, layout.tab_h);
-        let active = page == state.current_page;
-        let hovered = ui.hovered_pt.is_some_and(|(x, y)| tr.contains(x, y));
-        if !active && hovered {
-            painter.fill_round_rect(
-                tr.x,
-                tr.y,
-                tr.w,
-                tr.h,
-                6.0,
-                palette.card_hover.with_alpha(palette.card_hover.a * alpha),
-            );
-        }
-        let col = if active {
+        let tx = sb.x + 2.0 + idx as f32 * (layout.tab_w + layout.tab_gap);
+        let tr = RectDip::new(tx, sb.y + 2.0, layout.tab_w, layout.tab_h);
+        let is_cur = page == state.current_page;
+        let is_hov = ui.hovered_pt.is_some_and(|(x, y)| tr.contains(x, y));
+        let col = if is_cur {
             palette.text_primary
-        } else if hovered {
+        } else if is_hov {
             palette.text_secondary
         } else {
             palette.text_muted
@@ -530,144 +810,212 @@ fn draw_brimdeck_toolbar(
         painter.draw_icon(
             page_icon(page),
             tx + (layout.tab_w - 16.0) * 0.5,
-            tr.y + (layout.tab_h - 16.0) * 0.5,
+            sb.y + 2.0 + (layout.tab_h - 16.0) * 0.5,
             16.0,
             col.with_alpha(col.a * alpha),
         );
-    }
-
-    painter.draw_text(
-        &format!("{} · {}", data.clock_hhmm, state.current_page.label()),
-        layout.island.x,
-        layout.island.y,
-        layout.island.w,
-        layout.toolbar_h,
-        TextStyle::ClockCenter,
-        palette.text_muted.with_alpha(palette.text_muted.a * alpha),
-    );
-
-    let draw_tool_icon = |painter: &mut UiPainter<'_>, r: RectDip, icon: IconKind| {
-        let hovered = ui.hovered_pt.is_some_and(|(x, y)| r.contains(x, y));
-        if hovered {
-            painter.fill_round_rect(
-                r.x,
-                r.y,
-                r.w,
-                r.h,
-                7.0,
-                palette.card_hover.with_alpha(palette.card_hover.a * alpha),
+        // Subtle unread accent dot on Assistant / Agents icon matching BrimDeck
+        if page == PageKind::Agents && data.agents.active_count() > 0 {
+            painter.fill_circle(
+                tx + layout.tab_w - 5.5,
+                sb.y + 6.0,
+                2.5,
+                palette.accent.with_alpha(alpha),
             );
         }
-        let col = if hovered {
-            palette.text_primary
+    }
+
+    // Center: either Hub inline search bar OR BrimDeck crisp HH:mm clock
+    if state.current_page == PageKind::Hub && ui.hub_searching {
+        let box_w = 220.0;
+        let bx = layout.island.x + (layout.island.w - box_w) * 0.5;
+        let by = layout.island.y + 6.0;
+        painter.fill_round_rect(
+            bx,
+            by,
+            box_w,
+            24.0,
+            7.0,
+            palette.card_fill.with_alpha(0.95 * alpha),
+        );
+        painter.stroke_round_rect(
+            bx,
+            by,
+            box_w,
+            24.0,
+            7.0,
+            0.9,
+            palette.accent.with_alpha(0.75 * alpha),
+        );
+        painter.draw_icon(IconKind::Search, bx + 7.0, by + 5.5, 13.0, palette.text_muted.with_alpha(alpha));
+        let label = if ui.hub_query.is_empty() {
+            "搜索剪贴板或文件… (Esc 退出)".to_string()
         } else {
-            palette.text_muted
+            format!("{}|", ui.hub_query)
         };
-        painter.draw_icon(
-            icon,
-            r.x + (r.w - 15.0) * 0.5,
-            r.y + (r.h - 15.0) * 0.5,
-            15.0,
+        let col = if ui.hub_query.is_empty() {
+            palette.text_muted
+        } else {
+            palette.text_primary
+        };
+        painter.draw_text(
+            &label,
+            bx + 24.0,
+            by,
+            box_w - 30.0,
+            24.0,
+            TextStyle::Caption,
             col.with_alpha(col.a * alpha),
         );
-    };
-
-    draw_tool_icon(painter, layout.refresh_btn, IconKind::Refresh);
-    draw_tool_icon(painter, layout.theme_btn, IconKind::Theme);
-    draw_tool_icon(painter, layout.settings_btn, IconKind::Settings);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_expanded_body(
-    painter: &mut UiPainter<'_>,
-    layout: &IslandLayout,
-    state: &IslandState,
-    data: &AppSnapshot,
-    palette: &ThemePalette,
-    ui: &UiViewState,
-    wave_color: Color4,
-    time_sec: f32,
-    alpha: f32,
-) {
-    let body = layout.body;
-    painter.push_clip(body.x, body.y, body.w, body.h);
-
-    if let Some(tr) = state.transition {
-        let p = tr.eased_progress();
-        let shift = 24.0;
-        let out_a = (1.0 - p).clamp(0.0, 1.0) * alpha;
-        let in_a = p.clamp(0.0, 1.0) * alpha;
-        if out_a > 0.01 {
-            draw_page(
-                painter,
-                RectDip::new(body.x - tr.direction * shift * p, body.y, body.w, body.h),
-                tr.from,
-                data,
-                palette,
-                ui,
-                wave_color,
-                time_sec,
-                out_a,
-            );
-        }
-        if in_a > 0.01 {
-            draw_page(
-                painter,
-                RectDip::new(
-                    body.x + tr.direction * shift * (1.0 - p),
-                    body.y,
-                    body.w,
-                    body.h,
-                ),
-                tr.to,
-                data,
-                palette,
-                ui,
-                wave_color,
-                time_sec,
-                in_a,
-            );
-        }
     } else {
-        draw_page(
-            painter,
-            body,
-            state.current_page,
-            data,
-            palette,
-            ui,
-            wave_color,
-            time_sec,
-            alpha,
+        painter.draw_text(
+            &data.clock_hhmm,
+            layout.island.x + layout.island.w * 0.5 - 40.0,
+            layout.island.y + 6.0,
+            80.0,
+            24.0,
+            TextStyle::ClockCenter,
+            palette.text_muted.with_alpha(palette.text_muted.a * alpha),
         );
     }
 
-    painter.pop_clip();
+    // Context-aware right toolbar controls (exact BrimDeck MainWindow.xaml)
+    if state.current_page == PageKind::Usage {
+        let r = layout.sync_btn;
+        let hov = ui.hovered_pt.is_some_and(|(x, y)| r.contains(x, y));
+        if hov {
+            painter.fill_round_rect(r.x, r.y, r.w, r.h, 7.0, palette.card_hover.with_alpha(palette.card_hover.a * alpha));
+        }
+        painter.draw_ring(
+            r.x + r.w * 0.5,
+            r.y + r.h * 0.5,
+            10.5,
+            1.1,
+            0.78,
+            palette.track.with_alpha(0.55 * alpha),
+            palette.text_muted.with_alpha(0.7 * alpha),
+        );
+        let col = if hov { palette.text_primary } else { palette.text_secondary };
+        painter.draw_icon(
+            IconKind::Refresh,
+            r.x + (r.w - 13.0) * 0.5,
+            r.y + (r.h - 13.0) * 0.5,
+            13.0,
+            col.with_alpha(col.a * alpha),
+        );
+    }
+
+    if state.current_page == PageKind::Hub {
+        let ls = layout.hub_localsend_btn;
+        let ls_hov = ui.hovered_pt.is_some_and(|(x, y)| ls.contains(x, y));
+        let ls_fill = if data.hub.localsend_active {
+            palette.pill_fill
+        } else if ls_hov {
+            palette.card_hover
+        } else {
+            palette.card_fill
+        };
+        painter.fill_round_rect(ls.x, ls.y, ls.w, ls.h, 8.0, ls_fill.with_alpha(ls_fill.a * alpha));
+        painter.stroke_round_rect(
+            ls.x,
+            ls.y,
+            ls.w,
+            ls.h,
+            8.0,
+            0.75,
+            palette.card_border.with_alpha(palette.card_border.a * alpha),
+        );
+        painter.fill_circle(
+            ls.x + 12.0,
+            ls.y + ls.h * 0.5,
+            3.2,
+            if data.hub.localsend_active {
+                Color4::from_hex(0x22C55E, alpha)
+            } else {
+                palette.text_muted.with_alpha(0.65 * alpha)
+            },
+        );
+        painter.draw_text(
+            "LocalSend",
+            ls.x + 20.0,
+            ls.y,
+            ls.w - 24.0,
+            ls.h,
+            TextStyle::Caption,
+            palette.text_primary.with_alpha(alpha),
+        );
+
+        let sb = layout.hub_search_btn;
+        let sb_hov = ui.hovered_pt.is_some_and(|(x, y)| sb.contains(x, y));
+        if sb_hov || ui.hub_searching {
+            painter.fill_round_rect(sb.x, sb.y, sb.w, sb.h, 7.0, palette.card_hover.with_alpha(palette.card_hover.a * alpha));
+        }
+        let sc = if ui.hub_searching {
+            palette.accent
+        } else if sb_hov {
+            palette.text_primary
+        } else {
+            palette.text_secondary
+        };
+        painter.draw_icon(
+            IconKind::Search,
+            sb.x + (sb.w - 14.0) * 0.5,
+            sb.y + (sb.h - 14.0) * 0.5,
+            14.0,
+            sc.with_alpha(sc.a * alpha),
+        );
+    }
+
+    // Settings gear (always rightmost)
+    let sr = layout.settings_btn;
+    let sr_hov = ui.hovered_pt.is_some_and(|(x, y)| sr.contains(x, y));
+    if sr_hov {
+        painter.fill_round_rect(
+            sr.x,
+            sr.y,
+            sr.w,
+            sr.h,
+            7.0,
+            palette.card_hover.with_alpha(palette.card_hover.a * alpha),
+        );
+    }
+    let gear_col = if sr_hov {
+        palette.text_primary
+    } else {
+        palette.text_secondary
+    };
+    painter.draw_icon(
+        IconKind::Settings,
+        sr.x + (sr.w - 16.0) * 0.5,
+        sr.y + (sr.h - 16.0) * 0.5,
+        16.0,
+        gear_col.with_alpha(gear_col.a * alpha),
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
 fn draw_page(
     painter: &mut UiPainter<'_>,
-    area: RectDip,
     page: PageKind,
+    area: RectDip,
     data: &AppSnapshot,
     palette: &ThemePalette,
     ui: &UiViewState,
     wave_color: Color4,
+    is_glass: bool,
+    is_light: bool,
     time_sec: f32,
     alpha: f32,
 ) {
     match page {
-        PageKind::Controls => views::controls::draw(painter, area, &data.controls, palette, ui, alpha),
-        PageKind::Monitor => views::monitor::draw(painter, area, &data.monitor, palette, ui, alpha),
-        PageKind::Hub => views::hub::draw(painter, area, &data.hub, palette, ui, alpha),
+        PageKind::Controls => {
+            views::controls::draw(painter, area, &data.controls, &data.audio, palette, ui, is_glass, is_light, alpha)
+        }
+        PageKind::Monitor => views::monitor::draw(painter, area, &data.monitor, palette, ui, is_glass, is_light, alpha),
+        PageKind::Hub => views::hub::draw(painter, area, &data.hub, palette, ui, is_glass, is_light, alpha),
         PageKind::Usage => views::usage::draw(painter, area, &data.usage, palette, ui, alpha),
-        PageKind::Agents => {
-            views::agents::draw(painter, area, &data.agents, palette, time_sec, alpha)
-        }
+        PageKind::Agents => views::agents::draw(painter, area, &data.agents, palette, ui, is_glass, is_light, time_sec, alpha),
         PageKind::Assistant => views::assistant::draw(painter, area, palette, alpha),
-        PageKind::Music => {
-            views::music::draw(painter, area, &data.audio, wave_color, palette, alpha)
-        }
+        PageKind::Music => views::music::draw(painter, area, &data.audio, wave_color, palette, alpha),
     }
 }

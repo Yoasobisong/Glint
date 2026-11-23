@@ -172,6 +172,7 @@ fn default_glass_params(w: u32, h: u32, tall: f32) -> GlassDrawParams {
         rect_h_px: (h - 60) as f32,
         radius_top_px: 22.0,
         radius_bot_px: 22.0,
+        shoulder_px: 0.0,
         refraction_mix: 1.0,
         is_glass: true,
         is_light: false,
@@ -326,6 +327,7 @@ fn solid_dark_and_light_themes_render_clean_surfaces() {
         rect_h_px: 100.0,
         radius_top_px: 18.0,
         radius_bot_px: 18.0,
+        shoulder_px: 0.0,
         refraction_mix: 0.0,
         is_glass: false,
         is_light: false,
@@ -378,6 +380,7 @@ fn independent_spherical_agent_orbs_refract_with_rgb_dispersion_and_clear_gap() 
         rect_h_px: 34.0,
         radius_top_px: 17.0,
         radius_bot_px: 17.0,
+        shoulder_px: 0.0,
         refraction_mix: 1.0,
         is_glass: true,
         is_light: false,
@@ -435,4 +438,47 @@ fn independent_spherical_agent_orbs_refract_with_rgb_dispersion_and_clear_gap() 
         max_sep >= 14,
         "expected spherical RGB dispersion inside Agent droplet orb, got max |R-B| = {max_sep}"
     );
+}
+
+#[test]
+fn concave_notch_shoulders_flare_outward_at_top_bezel() {
+    let (w, h) = (320, 120);
+    let dark_pal = ThemeKind::Dark.palette();
+    let params = GlassDrawParams {
+        canvas_w_px: w as f32,
+        canvas_h_px: h as f32,
+        dpi_scale: 1.0,
+        tall_factor: 0.0,
+        time_sec: 0.0,
+        rect_left_px: 40.0,
+        rect_top_px: 0.0,
+        rect_w_px: 240.0,
+        rect_h_px: 48.0,
+        radius_top_px: 0.0,
+        radius_bot_px: 14.0,
+        shoulder_px: 16.0,
+        refraction_mix: 0.0,
+        is_glass: false,
+        is_light: false,
+        shadow_opacity: 0.0,
+        surface_top: dark_pal.surface_top,
+        surface_bot: dark_pal.surface_bottom,
+        rim_color: dark_pal.rim,
+        ripples: [[0.0; 4]; 2],
+        orbs: [DropletOrbUniform::default(); 3],
+    };
+    let out = render_offscreen(w, h, None, &params);
+    // Inside top-left outward-flaring shoulder (x = 52 < inner_left 56, y = 1) must be FILLED
+    assert!(
+        px(&out, w, 52, 1).3 > 180,
+        "concave top-left shoulder spandrel must flare outward along y=0 bezel"
+    );
+    // Directly underneath that concave shoulder (x = 52, y = 24) must be OUTSIDE (alpha == 0)
+    assert_eq!(
+        px(&out, w, 52, 24).3,
+        0,
+        "region beneath concave shoulder must remain transparent"
+    );
+    // Main inner body (x = 70, y = 24) must be FILLED
+    assert!(px(&out, w, 70, 24).3 > 220);
 }

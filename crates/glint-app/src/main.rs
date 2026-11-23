@@ -11,8 +11,8 @@ use glint_platform::{
     AudioBackend, ClipboardHistory, DragWatcher, HOTKEY_ASSISTANT_QUICK, HOTKEY_TOGGLE_ISLAND,
     HardwareMonitor, LocalSendDiscovery, PlatformEvent, SettingsWindow, SingleInstanceGuard,
     SystemControls, TrayAction, TrayIcon, WindowHost, enable_per_monitor_dpi,
-    is_foreground_fullscreen, local_clock_hhmm, register_global_hotkeys, trim_working_set,
-    unregister_global_hotkeys,
+    is_foreground_fullscreen, local_clock_hhmm, local_clock_hhmmss, register_global_hotkeys,
+    trim_working_set, unregister_global_hotkeys, write_clipboard_text,
 };
 use glint_render::{GlassDrawParams, RenderContext};
 use glint_ui::{
@@ -142,6 +142,7 @@ fn run_app() -> windows::core::Result<()> {
 
     let mut data = AppSnapshot {
         clock_hhmm: local_clock_hhmm(),
+        clock_hhmmss: local_clock_hhmmss(),
         monitor: monitor_backend.sample(false),
         ..Default::default()
     };
@@ -357,6 +358,20 @@ fn run_app() -> windows::core::Result<()> {
                         dirty = true;
                     }
                 }
+                PlatformEvent::BackspacePressed => {
+                    if state.expanded && state.current_page == PageKind::Hub && ui.hub_searching {
+                        ui.hub_query.pop();
+                        dirty = true;
+                    }
+                }
+                PlatformEvent::CharInput(ch) => {
+                    if state.expanded && state.current_page == PageKind::Hub && ui.hub_searching {
+                        if ui.hub_query.chars().count() < 32 {
+                            ui.hub_query.push(ch);
+                            dirty = true;
+                        }
+                    }
+                }
                 PlatformEvent::OutsideClick => {
                     if state.expanded && settings_win.is_none() {
                         state.set_expanded(false);
@@ -437,8 +452,10 @@ fn run_app() -> windows::core::Result<()> {
         if now.duration_since(last_1s_poll) >= Duration::from_secs(1) {
             last_1s_poll = now;
             let clock = local_clock_hhmm();
-            if clock != data.clock_hhmm {
+            let clock_sec = local_clock_hhmmss();
+            if clock != data.clock_hhmm || clock_sec != data.clock_hhmmss {
                 data.clock_hhmm = clock;
+                data.clock_hhmmss = clock_sec;
                 dirty = true;
             }
             if clipboard_backend.poll(&data.clock_hhmm) {
@@ -513,8 +530,7 @@ fn run_app() -> windows::core::Result<()> {
             | ui.tick(dt)
             | hover_pending
             | (!state.expanded && data.hub.transfer_progress.is_some());
-        let ambient_orb = data.agents.active_count() > 0
-            && (!state.expanded || state.current_page == PageKind::Agents);
+        let ambient_orb = data.agents.active_count() > 0;
         animating = fast_motion;
         if fast_motion || was_animating {
             dirty = true;
@@ -534,13 +550,15 @@ fn run_app() -> windows::core::Result<()> {
             dirty = false;
             let active_orbs = data.agents.active_count();
             let layout = compute_layout(&state, active_orbs);
-            host.update_hit_region(
+            if let Some((ox, oy)) = host.update_hit_region(
                 layout.hit_bounds.x,
                 layout.hit_bounds.y,
                 layout.hit_bounds.w,
                 layout.hit_bounds.h,
                 layout.radius_bot,
-            );
+            ) {
+                renderer.set_visual_offset(ox, oy);
+            }
 
             let mon = host.monitor();
             let s = mon.scale;
@@ -562,6 +580,7 @@ fn run_app() -> windows::core::Result<()> {
                 rect_h_px: layout.island.h * s,
                 radius_top_px: layout.radius_top * s,
                 radius_bot_px: layout.radius_bot * s,
+                shoulder_px: layout.shoulder * s,
                 refraction_mix: state.refraction_mix,
                 is_glass: state.theme.is_glass(),
                 is_light: state.theme.is_light(),
@@ -669,12 +688,31 @@ fn apply_action(
             audio.toggle_mic_mute();
             refresh_controls_snapshot(audio, controls, data);
         }
+        UiAction::ToggleAirplane => {
+            controls.toggle_airplane();
+        }
+        UiAction::ToggleHotspot => {
+            controls.toggle_hotspot();
+        }
+        UiAction::CycleProjection => {
+            controls.cycle_projection();
+            refresh_controls_snapshot(audio, controls, data);
+        }
+        UiAction::CycleScreenTimeout => {
+            controls.cycle_screen_timeout();
+            refresh_controls_snapshot(audio, controls, data);
+        }
+        UiAction::SetPowerPlan(plan) => {
+            controls.set_power_plan(plan);
+            refresh_controls_snapshot(audio, controls, data);
+        }
         UiAction::CyclePowerPlan => {
             controls.cycle_power_plan();
             refresh_controls_snapshot(audio, controls, data);
         }
         UiAction::OpenWifiSettings => SystemControls::open_uri("ms-settings:network-wifi"),
         UiAction::OpenBluetoothSettings => SystemControls::open_uri("ms-settings:bluetooth"),
+        UiAction::OpenAudioOutputSettings => SystemControls::open_uri("ms-settings:sound"),
         UiAction::ToggleMute => {
             audio.toggle_mute();
             refresh_controls_snapshot(audio, controls, data);
@@ -742,6 +780,26 @@ fn apply_action(
         }
 
         // Transfer Hub
+        UiAction::SetClipTab(fav_only) => {
+            ui.clip_favorites_only = fav_only;
+            ui.clip_scroll = 0;
+        }
+        UiAction::ToggleHubSearch => {
+            ui.hub_searching = !ui.hub_searching;
+            if !ui.hub_searching {
+                ui.hub_query.clear();
+            }
+            ui.clip_scroll = 0;
+        }
+        UiAction::PasteClip(idx) => {
+            if let Some(id) = data.hub.clips.get(idx).map(|c| c.id) {
+                if clipboard.paste_back(idx) {
+                    ui.copied_clip_id = Some(id);
+                    ui.copied_toast_sec = 1.6;
+                    ui.show_toast("已粘贴");
+                }
+            }
+        }
         UiAction::CopyClip(idx) => {
             if let Some(id) = data.hub.clips.get(idx).map(|c| c.id) {
                 if clipboard.copy_back(idx) {
@@ -780,10 +838,59 @@ fn apply_action(
                 data.hub.files.remove(idx);
             }
         }
+        UiAction::SendFileToPeer(idx) => {
+            if let Some(f) = data.hub.files.get(idx) {
+                ui.show_toast(format!("已准备发送 {}", f.name));
+            }
+        }
 
-        // Music
+        // Agent Workbench
+        UiAction::SetAgentFilter(f) => {
+            ui.agent_filter = f;
+            ui.agent_recent_page = 0;
+        }
+        UiAction::ToggleAgentProvider(p) => {
+            if ui.agent_provider_filter == Some(p) {
+                ui.agent_provider_filter = None;
+            } else {
+                ui.agent_provider_filter = Some(p);
+            }
+            ui.agent_recent_page = 0;
+        }
+        UiAction::MarkAllAgentsRead => {
+            let newest = data
+                .agents
+                .sessions
+                .iter()
+                .map(|s| s.updated_epoch_sec)
+                .max()
+                .unwrap_or(0);
+            ui.agents_read_before_epoch = newest;
+            ui.show_toast("已全部标记为已读");
+        }
+        UiAction::AgentPrevPage => {
+            ui.agent_recent_page = ui.agent_recent_page.saturating_sub(1);
+        }
+        UiAction::AgentNextPage => {
+            ui.agent_recent_page = ui.agent_recent_page.saturating_add(1);
+        }
+        UiAction::CopyAgentResume(idx) => {
+            if let Some(s) = data.agents.sessions.get(idx) {
+                let cmd = format!("{} · {}", s.provider.name(), s.title);
+                write_clipboard_text(&cmd);
+                ui.show_toast("已复制会话信息");
+            }
+        }
+
+        // Music (shared between Control Center embedded card & Music page)
         UiAction::MediaPrev => AudioBackend::media_prev(),
         UiAction::MediaPlayPause => AudioBackend::media_play_pause(),
         UiAction::MediaNext => AudioBackend::media_next(),
+        UiAction::MediaRepeat => {
+            ui.music_repeat = !ui.music_repeat;
+        }
+        UiAction::MediaLike => {
+            ui.music_liked = !ui.music_liked;
+        }
     }
 }

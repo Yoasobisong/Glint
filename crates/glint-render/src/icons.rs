@@ -30,6 +30,29 @@ pub enum IconKind {
     Next,
     LocalSend,
     Back,
+    Airplane,
+    Hotspot,
+    Projection,
+    Moon,
+    Coffee,
+    Mic,
+    MicOff,
+    ScreenTimeout,
+    AudioOutput,
+    Repeat,
+    Heart,
+    Mouse,
+    Headphones,
+    Search,
+    Trash,
+    Star,
+    Folder,
+    FileDoc,
+    Image,
+    CheckDouble,
+    PowerGauge,
+    ExpandArrows,
+    VolumeMuted,
 }
 
 /// Renders BrimDeck's exact 24x24 vector icon family with 1.8-unit rounded strokes
@@ -345,6 +368,206 @@ impl IconPainter {
             }
             IconKind::Back => {
                 poly(&[(15.0, 5.0), (8.0, 12.0), (15.0, 19.0)], false);
+            }
+            IconKind::Airplane => {
+                line((12.0, 3.0), (12.0, 20.5));
+                poly(&[(4.0, 13.0), (12.0, 8.5), (20.0, 13.0)], false);
+                poly(&[(8.5, 19.5), (12.0, 17.5), (15.5, 19.5)], false);
+            }
+            IconKind::Hotspot => {
+                let c1 = D2D1_ELLIPSE { point: p(9.5, 13.5), radiusX: 4.0 * s, radiusY: 4.0 * s };
+                let c2 = D2D1_ELLIPSE { point: p(14.5, 10.5), radiusX: 4.0 * s, radiusY: 4.0 * s };
+                unsafe {
+                    d2d.DrawEllipse(&c1, brush, sw, &self.stroke);
+                    d2d.DrawEllipse(&c2, brush, sw, &self.stroke);
+                }
+            }
+            IconKind::Projection => {
+                let rr = D2D1_ROUNDED_RECT {
+                    rect: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
+                        left: x + 3.5 * s, top: y + 4.5 * s, right: x + 20.5 * s, bottom: y + 16.0 * s,
+                    },
+                    radiusX: 2.0 * s, radiusY: 2.0 * s,
+                };
+                unsafe { d2d.DrawRoundedRectangle(&rr, brush, sw, &self.stroke); }
+                line((12.0, 16.0), (12.0, 19.5));
+                line((7.5, 19.5), (16.5, 19.5));
+            }
+            IconKind::Moon => {
+                poly(
+                    &[
+                        (15.5, 4.0), (10.5, 5.5), (7.5, 9.5), (7.5, 14.5),
+                        (10.5, 18.5), (16.0, 19.5), (19.5, 16.5), (14.5, 15.5),
+                        (12.2, 12.0), (13.2, 7.5), (15.5, 4.0),
+                    ],
+                    true,
+                );
+            }
+            IconKind::Coffee => {
+                let cup = D2D1_ROUNDED_RECT {
+                    rect: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
+                        left: x + 4.5 * s, top: y + 9.0 * s, right: x + 16.5 * s, bottom: y + 19.0 * s,
+                    },
+                    radiusX: 2.2 * s, radiusY: 2.2 * s,
+                };
+                unsafe { d2d.DrawRoundedRectangle(&cup, brush, sw, &self.stroke); }
+                poly(&[(16.5, 10.5), (20.0, 10.5), (20.0, 15.5), (16.5, 15.5)], false);
+                line((8.0, 4.5), (8.0, 6.8));
+                line((12.5, 4.5), (12.5, 6.8));
+                line((4.5, 21.0), (16.5, 21.0));
+            }
+            IconKind::Mic => {
+                let cap = D2D1_ROUNDED_RECT {
+                    rect: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
+                        left: x + 9.0 * s, top: y + 3.5 * s, right: x + 15.0 * s, bottom: y + 13.5 * s,
+                    },
+                    radiusX: 3.0 * s, radiusY: 3.0 * s,
+                };
+                unsafe { d2d.DrawRoundedRectangle(&cap, brush, sw, &self.stroke); }
+                poly(&[(6.0, 11.5), (7.0, 15.5), (12.0, 17.2), (17.0, 15.5), (18.0, 11.5)], false);
+                line((12.0, 17.2), (12.0, 20.8));
+                line((8.5, 20.8), (15.5, 20.8));
+            }
+            IconKind::MicOff => {
+                let cap = D2D1_ROUNDED_RECT {
+                    rect: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
+                        left: x + 9.0 * s, top: y + 3.5 * s, right: x + 15.0 * s, bottom: y + 13.5 * s,
+                    },
+                    radiusX: 3.0 * s, radiusY: 3.0 * s,
+                };
+                unsafe { d2d.DrawRoundedRectangle(&cap, brush, sw, &self.stroke); }
+                line((12.0, 17.2), (12.0, 20.8));
+                line((8.5, 20.8), (15.5, 20.8));
+                line((4.0, 4.0), (20.0, 20.0));
+            }
+            IconKind::ScreenTimeout => {
+                let rr = D2D1_ROUNDED_RECT {
+                    rect: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
+                        left: x + 3.5 * s, top: y + 4.5 * s, right: x + 19.5 * s, bottom: y + 16.0 * s,
+                    },
+                    radiusX: 2.0 * s, radiusY: 2.0 * s,
+                };
+                unsafe { d2d.DrawRoundedRectangle(&rr, brush, sw, &self.stroke); }
+                line((9.0, 19.5), (14.5, 19.5));
+                let clk = D2D1_ELLIPSE { point: p(17.5, 15.5), radiusX: 4.0 * s, radiusY: 4.0 * s };
+                unsafe { d2d.DrawEllipse(&clk, brush, sw, &self.stroke); }
+                line((17.5, 13.2), (17.5, 15.5));
+                line((17.5, 15.5), (19.5, 16.5));
+            }
+            IconKind::AudioOutput => {
+                poly(&[(4.5, 12.0), (8.0, 6.2), (16.0, 6.2), (19.5, 12.0)], false);
+                poly(&[(7.5, 13.2), (10.0, 9.2), (14.0, 9.2), (16.5, 13.2)], false);
+                poly(&[(8.5, 19.5), (12.0, 14.0), (15.5, 19.5)], true);
+            }
+            IconKind::Repeat => {
+                poly(&[(4.5, 9.5), (4.5, 6.5), (19.0, 6.5)], false);
+                poly(&[(16.0, 4.0), (19.2, 6.5), (16.0, 9.2)], false);
+                poly(&[(19.5, 14.5), (19.5, 17.5), (5.0, 17.5)], false);
+                poly(&[(8.0, 14.8), (4.8, 17.5), (8.0, 20.0)], false);
+            }
+            IconKind::Heart => {
+                poly(
+                    &[
+                        (12.0, 19.5), (4.5, 12.2), (4.5, 8.2), (7.5, 5.5),
+                        (10.5, 6.2), (12.0, 8.5), (13.5, 6.2), (16.5, 5.5),
+                        (19.5, 8.2), (19.5, 12.2), (12.0, 19.5),
+                    ],
+                    true,
+                );
+            }
+            IconKind::Mouse => {
+                let body = D2D1_ROUNDED_RECT {
+                    rect: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
+                        left: x + 6.5 * s, top: y + 3.0 * s, right: x + 17.5 * s, bottom: y + 21.0 * s,
+                    },
+                    radiusX: 5.5 * s, radiusY: 5.5 * s,
+                };
+                unsafe { d2d.DrawRoundedRectangle(&body, brush, sw, &self.stroke); }
+                line((12.0, 7.0), (12.0, 11.0));
+            }
+            IconKind::Headphones => {
+                poly(&[(4.5, 15.0), (5.0, 9.0), (8.5, 5.0), (15.5, 5.0), (19.0, 9.0), (19.5, 15.0)], false);
+                let l = D2D1_ROUNDED_RECT {
+                    rect: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
+                        left: x + 3.5 * s, top: y + 13.0 * s, right: x + 7.5 * s, bottom: y + 19.5 * s,
+                    },
+                    radiusX: 1.8 * s, radiusY: 1.8 * s,
+                };
+                let r = D2D1_ROUNDED_RECT {
+                    rect: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
+                        left: x + 16.5 * s, top: y + 13.0 * s, right: x + 20.5 * s, bottom: y + 19.5 * s,
+                    },
+                    radiusX: 1.8 * s, radiusY: 1.8 * s,
+                };
+                unsafe {
+                    d2d.DrawRoundedRectangle(&l, brush, sw, &self.stroke);
+                    d2d.DrawRoundedRectangle(&r, brush, sw, &self.stroke);
+                }
+            }
+            IconKind::Search => {
+                let c = D2D1_ELLIPSE { point: p(10.5, 10.5), radiusX: 6.2 * s, radiusY: 6.2 * s };
+                unsafe { d2d.DrawEllipse(&c, brush, sw, &self.stroke); }
+                line((15.2, 15.2), (20.2, 20.2));
+            }
+            IconKind::Trash => {
+                line((4.5, 6.5), (19.5, 6.5));
+                line((9.0, 4.0), (15.0, 4.0));
+                poly(&[(6.5, 6.5), (7.5, 20.0), (16.5, 20.0), (17.5, 6.5)], false);
+                line((10.0, 10.5), (10.0, 16.5));
+                line((14.0, 10.5), (14.0, 16.5));
+            }
+            IconKind::Star => {
+                poly(
+                    &[
+                        (12.0, 3.5), (14.6, 9.0), (20.5, 9.8), (16.2, 14.0),
+                        (17.3, 20.0), (12.0, 17.0), (6.7, 20.0), (7.8, 14.0),
+                        (3.5, 9.8), (9.4, 9.0),
+                    ],
+                    true,
+                );
+            }
+            IconKind::Folder => {
+                poly(&[(3.5, 6.0), (9.5, 6.0), (11.5, 8.5), (20.5, 8.5), (20.5, 19.0), (3.5, 19.0)], true);
+            }
+            IconKind::FileDoc => {
+                poly(&[(6.0, 3.5), (14.5, 3.5), (18.5, 7.5), (18.5, 20.5), (6.0, 20.5)], true);
+                line((9.0, 11.5), (15.5, 11.5));
+                line((9.0, 15.5), (14.0, 15.5));
+            }
+            IconKind::Image => {
+                let rr = D2D1_ROUNDED_RECT {
+                    rect: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
+                        left: x + 3.5 * s, top: y + 4.5 * s, right: x + 20.5 * s, bottom: y + 19.5 * s,
+                    },
+                    radiusX: 2.0 * s, radiusY: 2.0 * s,
+                };
+                unsafe { d2d.DrawRoundedRectangle(&rr, brush, sw, &self.stroke); }
+                poly(&[(5.5, 17.0), (10.0, 12.0), (13.5, 15.2), (16.5, 12.5), (19.0, 17.0)], false);
+            }
+            IconKind::CheckDouble => {
+                poly(&[(2.5, 12.5), (6.5, 16.5), (14.0, 7.5)], false);
+                poly(&[(9.5, 14.0), (12.5, 17.0), (21.0, 7.5)], false);
+            }
+            IconKind::PowerGauge => {
+                poly(&[(4.5, 16.5), (5.5, 10.0), (10.0, 6.5), (14.0, 6.5), (18.5, 10.0), (19.5, 16.5)], false);
+                line((12.0, 15.0), (15.8, 10.2));
+            }
+            IconKind::ExpandArrows => {
+                line((6.0, 6.0), (10.5, 10.5));
+                poly(&[(6.0, 10.0), (6.0, 6.0), (10.0, 6.0)], false);
+                line((18.0, 18.0), (13.5, 13.5));
+                poly(&[(18.0, 14.0), (18.0, 18.0), (14.0, 18.0)], false);
+            }
+            IconKind::VolumeMuted => {
+                poly(
+                    &[
+                        (4.0, 9.5), (8.0, 9.5), (13.0, 5.5),
+                        (13.0, 18.5), (8.0, 14.5), (4.0, 14.5),
+                    ],
+                    true,
+                );
+                line((16.0, 9.0), (21.0, 15.0));
+                line((21.0, 9.0), (16.0, 15.0));
             }
         }
     }

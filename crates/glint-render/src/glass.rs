@@ -27,6 +27,7 @@ struct GlassUniforms {
     ripple1: [f32; 4],
     orbs: [[f32; 4]; 3],      // (cx_px, cy_px, radius_px, alpha)
     orb_cols: [[f32; 4]; 3],  // (r, g, b, pulse)
+    shape: [f32; 4],          // (shoulder_px, 0, 0, 0)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -53,6 +54,7 @@ pub struct GlassDrawParams {
     pub rect_h_px: f32,
     pub radius_top_px: f32,
     pub radius_bot_px: f32,
+    pub shoulder_px: f32,
     pub refraction_mix: f32,
     pub is_glass: bool,
     pub is_light: bool,
@@ -180,6 +182,7 @@ impl GlassPipeline {
                 [params.orbs[1].r, params.orbs[1].g, params.orbs[1].b, params.orbs[1].pulse],
                 [params.orbs[2].r, params.orbs[2].g, params.orbs[2].b, params.orbs[2].pulse],
             ],
+            shape: [params.shoulder_px, 0.0, 0.0, 0.0],
         };
 
         unsafe {

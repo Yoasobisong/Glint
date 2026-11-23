@@ -1,434 +1,529 @@
-use glint_core::{HubSnapshot, ThemePalette};
+use glint_core::{Color4, HubSnapshot, ThemePalette};
 use glint_render::{IconKind, TextStyle, UiPainter};
 
 use crate::state::{RectDip, UiAction, UiViewState};
 
 pub fn clip_list_rect(area: RectDip) -> RectDip {
-    let gap = 10.0;
-    RectDip::new(area.x, area.y, (area.w - gap) * 0.5, area.h)
+    let left_w = (area.w * 0.59).floor();
+    RectDip::new(area.x, area.y, left_w, area.h)
 }
 
+fn filtered_clip_indices(snap: &HubSnapshot, ui: &UiViewState) -> Vec<usize> {
+    let q = ui.hub_query.trim().to_ascii_lowercase();
+    snap.clips
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| {
+            if ui.clip_favorites_only && !c.pinned {
+                return false;
+            }
+            if !q.is_empty() {
+                return c.preview.to_ascii_lowercase().contains(&q)
+                    || c.full_text.to_ascii_lowercase().contains(&q);
+            }
+            true
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+fn filtered_file_indices(snap: &HubSnapshot, ui: &UiViewState) -> Vec<usize> {
+    let q = ui.hub_query.trim().to_ascii_lowercase();
+    snap.files
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| q.is_empty() || f.name.to_ascii_lowercase().contains(&q))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn draw(
     painter: &mut UiPainter<'_>,
     area: RectDip,
     snap: &HubSnapshot,
     palette: &ThemePalette,
     ui: &UiViewState,
+    is_glass: bool,
+    is_light: bool,
     alpha: f32,
 ) {
-    let gap = 10.0;
-    let col_w = (area.w - gap) * 0.5;
-    let left = RectDip::new(area.x, area.y, col_w, area.h);
-    let right = RectDip::new(area.x + col_w + gap, area.y, col_w, area.h);
+    let left_w = (area.w * 0.59).floor();
+    let div_x = area.x + left_w + 10.0;
+    let left = RectDip::new(area.x, area.y, left_w, area.h);
+    let right = RectDip::new(div_x + 12.0, area.y, (area.w - left_w - 22.0).max(100.0), area.h);
 
-    // Left: Scrollable Clipboard History with Pin & Delete
-    painter.fill_round_rect(
-        left.x,
-        left.y,
-        left.w,
-        left.h,
-        12.0,
-        palette.card_fill.with_alpha(palette.card_fill.a * alpha),
+    // Subtle vertical divider between Clipboard and File Transfer (exact BrimDeck Shelf!)
+    painter.draw_line(
+        div_x,
+        area.y + 4.0,
+        div_x,
+        area.y + area.h - 4.0,
+        0.75,
+        palette.card_border.with_alpha(0.75 * alpha),
     );
-    painter.stroke_round_rect(
-        left.x,
-        left.y,
-        left.w,
-        left.h,
-        12.0,
-        0.85,
-        palette.card_border.with_alpha(palette.card_border.a * alpha),
+
+    // ==================== LEFT COLUMN: 剪贴板 (BrimDeck Blocks Card Grid) ====================
+    painter.draw_text(
+        "剪贴板",
+        left.x + 2.0,
+        left.y + 2.0,
+        52.0,
+        22.0,
+        TextStyle::PageHeading,
+        palette.text_primary.with_alpha(alpha),
+    );
+    painter.draw_line(
+        left.x + 56.0,
+        left.y + 7.0,
+        left.x + 56.0,
+        left.y + 19.0,
+        0.8,
+        palette.card_border.with_alpha(0.8 * alpha),
+    );
+
+    // "全部" / "常用" category tabs with signature blue underline
+    let tab_all = RectDip::new(left.x + 64.0, left.y + 2.0, 34.0, 22.0);
+    let tab_fav = RectDip::new(left.x + 104.0, left.y + 2.0, 34.0, 22.0);
+    let all_active = !ui.clip_favorites_only;
+    painter.draw_text(
+        "全部",
+        tab_all.x,
+        tab_all.y,
+        tab_all.w,
+        tab_all.h,
+        TextStyle::BodyCenter,
+        if all_active {
+            palette.text_primary.with_alpha(alpha)
+        } else {
+            palette.text_muted.with_alpha(alpha)
+        },
     );
     painter.draw_text(
-        &format!("剪贴板 ({})", snap.clips.len()),
-        left.x + 12.0,
-        left.y + 8.0,
-        140.0,
-        20.0,
-        TextStyle::Body,
-        palette.text_primary.with_alpha(palette.text_primary.a * alpha),
+        "常用",
+        tab_fav.x,
+        tab_fav.y,
+        tab_fav.w,
+        tab_fav.h,
+        TextStyle::BodyCenter,
+        if !all_active {
+            palette.text_primary.with_alpha(alpha)
+        } else {
+            palette.text_muted.with_alpha(alpha)
+        },
     );
-    if !snap.clips.is_empty() {
-        let clr = RectDip::new(left.x + left.w - 48.0, left.y + 8.0, 38.0, 20.0);
-        painter.fill_round_rect(
-            clr.x,
-            clr.y,
-            clr.w,
-            clr.h,
-            6.0,
-            palette.pill_fill.with_alpha(palette.pill_fill.a * alpha),
-        );
-        painter.draw_text(
-            "清空",
-            clr.x,
-            clr.y,
-            clr.w,
-            clr.h,
-            TextStyle::CaptionCenter,
-            palette.text_secondary.with_alpha(palette.text_secondary.a * alpha),
-        );
-    }
-    painter.draw_line(
-        left.x + 10.0,
-        left.y + 34.0,
-        left.x + left.w - 10.0,
-        left.y + 34.0,
-        0.7,
-        palette.card_border.with_alpha(palette.card_border.a * alpha),
+    let ul = if all_active { tab_all } else { tab_fav };
+    painter.fill_round_rect(
+        ul.x + 2.0,
+        ul.y + ul.h - 1.0,
+        ul.w - 4.0,
+        2.2,
+        1.1,
+        Color4::from_hex(0x2584FF, alpha),
     );
 
-    if snap.clips.is_empty() {
+    // Trash clear button at right of Clipboard header
+    if !snap.clips.is_empty() {
+        let trash_r = RectDip::new(left.x + left.w - 24.0, left.y + 2.0, 22.0, 22.0);
+        let th = ui.hovered_pt.is_some_and(|(x, y)| trash_r.contains(x, y));
+        if th {
+            painter.fill_round_rect(
+                trash_r.x,
+                trash_r.y,
+                trash_r.w,
+                trash_r.h,
+                6.0,
+                palette.card_hover.with_alpha(palette.card_hover.a * alpha),
+            );
+        }
+        painter.draw_icon(
+            IconKind::Trash,
+            trash_r.x + 4.0,
+            trash_r.y + 4.0,
+            14.0,
+            if th {
+                palette.text_primary.with_alpha(alpha)
+            } else {
+                palette.text_muted.with_alpha(alpha)
+            },
+        );
+    }
+
+    let indices = filtered_clip_indices(snap, ui);
+    let grid_top = left.y + 32.0;
+    let grid_h = (left.h - 34.0).max(60.0);
+
+    if indices.is_empty() {
+        let msg = if !ui.hub_query.is_empty() {
+            "没有匹配的内容"
+        } else if ui.clip_favorites_only {
+            "悬停任意卡片点击 ★ 加入常用"
+        } else {
+            "复制文字或截图后自动出现在这里 · 单击直接粘贴"
+        };
         painter.draw_text(
-            "复制任意文字自动入列 · 单击回填 · 滚轮翻看",
-            left.x + 12.0,
-            left.y + 52.0,
-            left.w - 24.0,
-            20.0,
-            TextStyle::Caption,
-            palette.text_muted.with_alpha(palette.text_muted.a * alpha),
+            msg,
+            left.x + 8.0,
+            grid_top + grid_h * 0.40,
+            left.w - 16.0,
+            24.0,
+            TextStyle::CaptionCenter,
+            palette.text_muted.with_alpha(alpha),
         );
     } else {
-        let row_h = 30.0;
-        let max_rows = (((left.h - 42.0) / row_h).floor().max(0.0)) as usize;
-        let offset = ui.clip_scroll.min(snap.clips.len().saturating_sub(max_rows));
-        for (i, clip) in snap.clips.iter().skip(offset).take(max_rows).enumerate() {
-            let ry = left.y + 38.0 + i as f32 * row_h;
-            let rr = RectDip::new(left.x + 6.0, ry, left.w - 12.0, row_h - 3.0);
-            let hovered = ui.hovered_pt.is_some_and(|(x, y)| rr.contains(x, y));
-            if hovered {
-                painter.fill_round_rect(
-                    rr.x,
-                    rr.y,
-                    rr.w,
-                    rr.h,
-                    7.0,
-                    palette.card_hover.with_alpha(palette.card_hover.a * alpha),
-                );
-            }
-            let prefix = if clip.pinned { "★ " } else { "" };
-            painter.draw_text(
-                &format!("{prefix}{}", clip.preview),
-                rr.x + 8.0,
-                rr.y,
-                rr.w - 86.0,
-                rr.h,
-                TextStyle::Caption,
-                palette.text_primary.with_alpha(palette.text_primary.a * alpha),
+        // 3-column BrimDeck Blocks grid (matches media_1795409184607_dd3da3db.png!)
+        let cols = 3usize;
+        let gap = 8.0;
+        let card_w = ((left.w - gap * (cols - 1) as f32) / cols as f32).floor();
+        let card_h = ((grid_h - gap) * 0.5).clamp(84.0, 114.0);
+        let rows_vis = 2usize;
+        let start_idx = ui.clip_scroll.saturating_mul(cols);
+
+        for (slot, &orig_idx) in indices.iter().skip(start_idx).take(cols * rows_vis).enumerate() {
+            let clip = &snap.clips[orig_idx];
+            let col = slot % cols;
+            let row = slot / cols;
+            let r = RectDip::new(
+                left.x + col as f32 * (card_w + gap),
+                grid_top + row as f32 * (card_h + gap),
+                card_w,
+                card_h,
             );
-            if hovered {
-                let pin_r = RectDip::new(rr.x + rr.w - 46.0, rr.y + 4.0, 20.0, 19.0);
-                let del_r = RectDip::new(rr.x + rr.w - 23.0, rr.y + 4.0, 20.0, 19.0);
+            let hovered = ui.hovered_pt.is_some_and(|(x, y)| r.contains(x, y));
+            let pasted = ui.copied_clip_id == Some(clip.id);
+
+            if clip.is_image {
+                if let Some(bgra) = clip.image_bgra.as_deref() {
+                    painter.draw_bgra_bitmap(
+                        r.x,
+                        r.y,
+                        r.w,
+                        r.h,
+                        10.0,
+                        clip.image_w,
+                        clip.image_h,
+                        bgra,
+                        alpha,
+                    );
+                } else {
+                    painter.draw_glass_tile(r.x, r.y, r.w, r.h, 10.0, is_glass, is_light, hovered, alpha);
+                }
+                painter.stroke_round_rect(
+                    r.x + 0.5,
+                    r.y + 0.5,
+                    r.w - 1.0,
+                    r.h - 1.0,
+                    9.5,
+                    0.85,
+                    if pasted {
+                        Color4::from_hex(0x2584FF, alpha)
+                    } else {
+                        Color4::new(1.0, 1.0, 1.0, (if hovered { 0.34 } else { 0.14 }) * alpha)
+                    },
+                );
+                // Bottom scrim pill for timestamp / "已粘贴"
+                let badge = if pasted { "已粘贴" } else { &clip.time_label };
+                let bw = (badge.chars().count() as f32 * 8.0 + 12.0).clamp(40.0, 74.0);
                 painter.fill_round_rect(
-                    pin_r.x,
-                    pin_r.y,
-                    pin_r.w,
-                    pin_r.h,
+                    r.x + r.w - bw - 6.0,
+                    r.y + r.h - 22.0,
+                    bw,
+                    16.0,
                     5.0,
-                    palette.pill_fill.with_alpha(palette.pill_fill.a * alpha),
+                    if pasted {
+                        Color4::from_hex(0x2584FF, 0.90 * alpha)
+                    } else {
+                        Color4::new(0.0, 0.0, 0.0, 0.62 * alpha)
+                    },
                 );
                 painter.draw_text(
-                    "★",
-                    pin_r.x,
-                    pin_r.y,
-                    pin_r.w,
-                    pin_r.h,
-                    TextStyle::CaptionCenter,
+                    badge,
+                    r.x + r.w - bw - 6.0,
+                    r.y + r.h - 22.0,
+                    bw,
+                    16.0,
+                    TextStyle::MicroCenter,
+                    Color4::new(1.0, 1.0, 1.0, alpha),
+                );
+            } else {
+                painter.draw_glass_tile(r.x, r.y, r.w, r.h, 10.0, is_glass, is_light, hovered, alpha);
+                if pasted {
+                    painter.stroke_round_rect(
+                        r.x + 0.5,
+                        r.y + 0.5,
+                        r.w - 1.0,
+                        r.h - 1.0,
+                        9.5,
+                        1.1,
+                        Color4::from_hex(0x2584FF, 0.85 * alpha),
+                    );
+                }
+                painter.draw_text(
+                    &clip.preview,
+                    r.x + 10.0,
+                    r.y + 9.0,
+                    r.w - 20.0,
+                    (r.h - 32.0).max(24.0),
+                    TextStyle::WrapCaption,
+                    palette.text_primary.with_alpha(0.95 * alpha),
+                );
+                // Footer: star + time or blue "已粘贴"
+                let foot_text = if pasted {
+                    "已粘贴".to_string()
+                } else if clip.pinned {
+                    format!("★ {}", clip.time_label)
+                } else {
+                    clip.time_label.clone()
+                };
+                painter.draw_text(
+                    &foot_text,
+                    r.x + 10.0,
+                    r.y + r.h - 21.0,
+                    r.w - 20.0,
+                    15.0,
+                    TextStyle::MicroRight,
+                    if pasted {
+                        Color4::from_hex(0x3B9BFF, alpha)
+                    } else if clip.pinned {
+                        palette.warning.with_alpha(alpha)
+                    } else {
+                        palette.text_muted.with_alpha(0.85 * alpha)
+                    },
+                );
+            }
+
+            // Hover corner actions: ★ favorite + × delete
+            if hovered {
+                let pin_r = RectDip::new(r.x + r.w - 44.0, r.y + 5.0, 18.0, 18.0);
+                let del_r = RectDip::new(r.x + r.w - 23.0, r.y + 5.0, 18.0, 18.0);
+                painter.fill_round_rect(pin_r.x, pin_r.y, pin_r.w, pin_r.h, 5.0, Color4::new(0.08, 0.09, 0.12, 0.82 * alpha));
+                painter.draw_icon(
+                    IconKind::Star,
+                    pin_r.x + 3.0,
+                    pin_r.y + 3.0,
+                    12.0,
                     if clip.pinned {
                         palette.warning.with_alpha(alpha)
                     } else {
-                        palette.text_muted.with_alpha(alpha)
+                        Color4::new(1.0, 1.0, 1.0, 0.85 * alpha)
                     },
                 );
-                painter.fill_round_rect(
-                    del_r.x,
-                    del_r.y,
-                    del_r.w,
-                    del_r.h,
-                    5.0,
-                    palette.pill_fill.with_alpha(palette.pill_fill.a * alpha),
-                );
-                painter.draw_text(
-                    "×",
-                    del_r.x,
-                    del_r.y,
-                    del_r.w,
-                    del_r.h,
-                    TextStyle::CaptionCenter,
-                    palette.text_secondary.with_alpha(alpha),
-                );
-            } else {
-                let is_copied = ui.copied_clip_id == Some(clip.id);
-                painter.draw_text(
-                    if is_copied { "已复制" } else { &clip.time_label },
-                    rr.x + rr.w - 48.0,
-                    rr.y,
-                    42.0,
-                    rr.h,
-                    TextStyle::CaptionRight,
-                    if is_copied {
-                        palette.good.with_alpha(alpha)
-                    } else {
-                        palette.text_muted.with_alpha(palette.text_muted.a * alpha)
-                    },
+                painter.fill_round_rect(del_r.x, del_r.y, del_r.w, del_r.h, 5.0, Color4::new(0.08, 0.09, 0.12, 0.82 * alpha));
+                painter.draw_icon(
+                    IconKind::Close,
+                    del_r.x + 3.5,
+                    del_r.y + 3.5,
+                    11.0,
+                    Color4::new(1.0, 1.0, 1.0, 0.85 * alpha),
                 );
             }
         }
     }
 
-    // Right: File Drop Shelf + Real LocalSend v2 HTTP/UDP LAN Receiver
-    painter.fill_round_rect(
-        right.x,
-        right.y,
-        right.w,
-        right.h,
-        12.0,
-        palette.card_fill.with_alpha(palette.card_fill.a * alpha),
-    );
-    painter.stroke_round_rect(
-        right.x,
-        right.y,
-        right.w,
-        right.h,
-        12.0,
-        0.85,
-        palette.card_border.with_alpha(palette.card_border.a * alpha),
-    );
+    // ==================== RIGHT COLUMN: 文件中转 ====================
     painter.draw_text(
-        &format!("文件暂存 ({})", snap.files.len()),
-        right.x + 12.0,
-        right.y + 8.0,
-        120.0,
-        20.0,
-        TextStyle::Body,
-        palette.text_primary.with_alpha(palette.text_primary.a * alpha),
+        "文件中转",
+        right.x,
+        right.y + 2.0,
+        74.0,
+        22.0,
+        TextStyle::PageHeading,
+        palette.text_primary.with_alpha(alpha),
     );
-
-    let ls_btn = RectDip::new(right.x + right.w - 112.0, right.y + 6.0, 102.0, 22.0);
-    let ls_fill = if snap.localsend_active {
-        palette.accent.with_alpha(0.28 * alpha)
-    } else {
-        palette.pill_fill.with_alpha(palette.pill_fill.a * alpha)
-    };
-    painter.fill_round_rect(ls_btn.x, ls_btn.y, ls_btn.w, ls_btn.h, 8.0, ls_fill);
-    painter.fill_circle(
-        ls_btn.x + 11.0,
-        ls_btn.y + 11.0,
-        3.2,
-        if snap.localsend_active {
-            palette.good.with_alpha(alpha)
-        } else {
-            palette.text_muted.with_alpha(0.6 * alpha)
-        },
-    );
-    painter.draw_text(
-        if snap.localsend_active {
-            "LocalSend 开"
-        } else {
-            "LocalSend 关"
-        },
-        ls_btn.x + 18.0,
-        ls_btn.y,
-        ls_btn.w - 22.0,
-        ls_btn.h,
-        TextStyle::Caption,
-        palette.text_primary.with_alpha(palette.text_primary.a * alpha),
-    );
-    painter.draw_line(
-        right.x + 10.0,
-        right.y + 34.0,
-        right.x + right.w - 10.0,
-        right.y + 34.0,
-        0.7,
-        palette.card_border.with_alpha(palette.card_border.a * alpha),
-    );
-
-    let mut files_top = right.y + 42.0;
     if snap.localsend_active {
-        painter.draw_icon(
-            IconKind::LocalSend,
-            right.x + 12.0,
-            right.y + 42.0,
-            14.0,
-            palette.accent.with_alpha(alpha),
-        );
-        let peer_msg = if let Some(p) = snap.transfer_progress {
-            format!("{} ({:.0}%)", snap.transfer_label, p * 100.0)
-        } else if snap.localsend_peers.is_empty() {
-            format!(
-                "{} · HTTP :{} · 局域网待接收",
-                snap.localsend_alias, snap.localsend_port
-            )
+        let peer_sub = if let Some(p) = snap.transfer_progress {
+            format!("{} {:.0}%", snap.transfer_label, p * 100.0)
+        } else if !snap.localsend_peers.is_empty() {
+            format!("发现：{}", snap.localsend_peers.join("、"))
         } else {
-            format!("附近设备：{}", snap.localsend_peers.join("、"))
+            format!("{} · :{}", snap.localsend_alias, snap.localsend_port)
         };
         painter.draw_text(
-            &peer_msg,
-            right.x + 30.0,
-            right.y + 40.0,
-            right.w - 40.0,
+            &peer_sub,
+            right.x + 74.0,
+            right.y + 4.0,
+            (right.w - 74.0).max(40.0),
             18.0,
-            TextStyle::Caption,
-            palette.text_secondary.with_alpha(palette.text_secondary.a * alpha),
+            TextStyle::MicroRight,
+            Color4::from_hex(0x4ADE80, 0.9 * alpha),
         );
-        if let Some(prog) = snap.transfer_progress {
-            painter.fill_round_rect(
-                right.x + 12.0,
-                right.y + 62.0,
-                right.w - 24.0,
-                4.0,
-                2.0,
-                palette.track.with_alpha(palette.track.a * alpha),
-            );
-            painter.fill_round_rect(
-                right.x + 12.0,
-                right.y + 62.0,
-                ((right.w - 24.0) * prog).max(6.0),
-                4.0,
-                2.0,
-                palette.accent.with_alpha(alpha),
-            );
-            files_top = right.y + 74.0;
-        } else {
-            files_top = right.y + 66.0;
-        }
     }
 
-    if snap.files.is_empty() {
+    let files = filtered_file_indices(snap, ui);
+    let file_top = right.y + 32.0;
+    let file_h = (right.h - 34.0).max(60.0);
+
+    if files.is_empty() {
+        // BrimDeck signature 3-overlapping-card empty drop illustration (exact media_1795409184607_dd3da3db.png!)
+        let cx = right.x + right.w * 0.5;
+        let cy = file_top + file_h * 0.42;
+        let cw = 46.0;
+        let ch = 54.0;
+        // Left back card (Image)
+        painter.draw_glass_tile(cx - 50.0, cy - 22.0, cw, ch, 10.0, is_glass, is_light, false, 0.72 * alpha);
+        painter.draw_icon(IconKind::Image, cx - 39.0, cy - 8.0, 20.0, Color4::from_hex(0xD9A760, 0.78 * alpha));
+        // Right back card (Doc)
+        painter.draw_glass_tile(cx + 4.0, cy - 20.0, cw, ch, 10.0, is_glass, is_light, false, 0.72 * alpha);
+        painter.draw_icon(IconKind::FileDoc, cx + 19.0, cy - 6.0, 20.0, Color4::from_hex(0x60A5FA, 0.78 * alpha));
+        // Front center card (Folder)
+        painter.fill_round_rect(
+            cx - 24.0,
+            cy - 28.0,
+            48.0,
+            58.0,
+            11.0,
+            if is_light {
+                Color4::new(0.92, 0.92, 0.95, 0.96 * alpha)
+            } else {
+                Color4::new(0.11, 0.12, 0.15, 0.96 * alpha)
+            },
+        );
+        painter.stroke_round_rect(
+            cx - 23.5,
+            cy - 27.5,
+            47.0,
+            57.0,
+            10.5,
+            0.9,
+            Color4::new(1.0, 1.0, 1.0, (if is_glass { 0.30 } else { 0.14 }) * alpha),
+        );
+        painter.draw_icon(IconKind::Folder, cx - 11.0, cy - 10.0, 22.0, palette.text_primary.with_alpha(0.9 * alpha));
+
         painter.draw_text(
-            "拖入文件即可暂存（单击打开） · 开启 LocalSend 可直收手机文件",
-            right.x + 12.0,
-            files_top + 8.0,
-            right.w - 24.0,
+            "把文件拖到这里",
+            right.x,
+            cy + 40.0,
+            right.w,
             20.0,
-            TextStyle::Caption,
-            palette.text_muted.with_alpha(palette.text_muted.a * alpha),
+            TextStyle::BodyCenter,
+            palette.text_secondary.with_alpha(0.88 * alpha),
         );
     } else {
-        let row_h = 28.0;
-        let max_rows = (((right.y + right.h - files_top - 8.0) / row_h).floor().max(0.0)) as usize;
-        for (i, f) in snap.files.iter().take(max_rows).enumerate() {
-            let fy = files_top + i as f32 * row_h;
-            let fr = RectDip::new(right.x + 6.0, fy, right.w - 12.0, row_h - 3.0);
+        let row_h = 34.0;
+        let max_rows = (file_h / row_h).floor().max(1.0) as usize;
+        for (slot, &orig_idx) in files.iter().take(max_rows).enumerate() {
+            let f = &snap.files[orig_idx];
+            let fy = file_top + slot as f32 * row_h;
+            let fr = RectDip::new(right.x, fy, right.w, row_h - 4.0);
             let hovered = ui.hovered_pt.is_some_and(|(x, y)| fr.contains(x, y));
-            if hovered {
-                painter.fill_round_rect(
-                    fr.x,
-                    fr.y,
-                    fr.w,
-                    fr.h,
-                    6.0,
-                    palette.card_hover.with_alpha(palette.card_hover.a * alpha),
-                );
-            }
+            painter.draw_glass_tile(fr.x, fr.y, fr.w, fr.h, 8.0, is_glass, is_light, hovered, alpha);
+            painter.draw_icon(
+                IconKind::FileDoc,
+                fr.x + 8.0,
+                fr.y + (fr.h - 15.0) * 0.5,
+                15.0,
+                palette.accent.with_alpha(alpha),
+            );
             painter.draw_text(
                 &f.name,
-                fr.x + 6.0,
+                fr.x + 28.0,
                 fr.y,
-                fr.w - 86.0,
+                (fr.w - 92.0).max(40.0),
                 fr.h,
                 TextStyle::Caption,
-                palette.text_primary.with_alpha(palette.text_primary.a * alpha),
+                palette.text_primary.with_alpha(alpha),
             );
             if hovered {
-                let del_r = RectDip::new(fr.x + fr.w - 22.0, fr.y + 3.0, 19.0, 19.0);
-                painter.fill_round_rect(
-                    del_r.x,
-                    del_r.y,
-                    del_r.w,
-                    del_r.h,
-                    5.0,
-                    palette.pill_fill.with_alpha(palette.pill_fill.a * alpha),
-                );
-                painter.draw_text(
-                    "×",
-                    del_r.x,
-                    del_r.y,
-                    del_r.w,
-                    del_r.h,
-                    TextStyle::CaptionCenter,
-                    palette.text_secondary.with_alpha(alpha),
-                );
+                let del = RectDip::new(fr.x + fr.w - 24.0, fr.y + 5.0, 20.0, 20.0);
+                painter.fill_round_rect(del.x, del.y, del.w, del.h, 5.0, palette.pill_fill.with_alpha(alpha));
+                painter.draw_icon(IconKind::Close, del.x + 4.0, del.y + 4.0, 12.0, palette.text_secondary.with_alpha(alpha));
             } else {
-                let kb = (f.size_bytes as f64 / 1024.0).max(1.0);
-                let sz = if kb >= 1024.0 {
-                    format!("{:.1} MB", kb / 1024.0)
-                } else {
-                    format!("{:.0} KB", kb)
-                };
+                let sz = format_size(f.size_bytes);
                 painter.draw_text(
                     &sz,
                     fr.x + fr.w - 60.0,
                     fr.y,
-                    54.0,
+                    52.0,
                     fr.h,
-                    TextStyle::CaptionRight,
-                    palette.text_muted.with_alpha(palette.text_muted.a * alpha),
+                    TextStyle::MicroRight,
+                    palette.text_muted.with_alpha(alpha),
                 );
             }
         }
     }
 }
 
-pub fn hit_test(
-    area: RectDip,
-    x: f32,
-    y: f32,
-    snap: &HubSnapshot,
-    ui: &UiViewState,
-) -> UiAction {
-    let gap = 10.0;
-    let col_w = (area.w - gap) * 0.5;
-    let left = RectDip::new(area.x, area.y, col_w, area.h);
-    let right = RectDip::new(area.x + col_w + gap, area.y, col_w, area.h);
+fn format_size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.0} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
 
-    if left.contains(x, y) {
-        if !snap.clips.is_empty()
-            && RectDip::new(left.x + left.w - 48.0, left.y + 8.0, 38.0, 20.0).contains(x, y)
-        {
+pub fn hit_test(area: RectDip, x: f32, y: f32, snap: &HubSnapshot, ui: &UiViewState) -> UiAction {
+    let left_w = (area.w * 0.59).floor();
+    let div_x = area.x + left_w + 10.0;
+    let left = RectDip::new(area.x, area.y, left_w, area.h);
+    let right = RectDip::new(div_x + 12.0, area.y, (area.w - left_w - 22.0).max(100.0), area.h);
+
+    // Clipboard header tabs & trash
+    let tab_all = RectDip::new(left.x + 64.0, left.y + 2.0, 34.0, 22.0);
+    let tab_fav = RectDip::new(left.x + 104.0, left.y + 2.0, 34.0, 22.0);
+    if tab_all.contains(x, y) {
+        return UiAction::SetClipTab(false);
+    }
+    if tab_fav.contains(x, y) {
+        return UiAction::SetClipTab(true);
+    }
+    if !snap.clips.is_empty() {
+        let trash_r = RectDip::new(left.x + left.w - 24.0, left.y + 2.0, 22.0, 22.0);
+        if trash_r.contains(x, y) {
             return UiAction::ClearClips;
         }
-        let row_h = 30.0;
-        let max_rows = (((left.h - 42.0) / row_h).floor().max(0.0)) as usize;
-        let offset = ui.clip_scroll.min(snap.clips.len().saturating_sub(max_rows));
-        for i in 0..snap.clips.len().saturating_sub(offset).min(max_rows) {
-            let real_idx = offset + i;
-            let ry = left.y + 38.0 + i as f32 * row_h;
-            let rr = RectDip::new(left.x + 6.0, ry, left.w - 12.0, row_h - 3.0);
-            if rr.contains(x, y) {
-                if RectDip::new(rr.x + rr.w - 23.0, rr.y + 4.0, 20.0, 19.0).contains(x, y) {
-                    return UiAction::DeleteClip(real_idx);
-                }
-                if RectDip::new(rr.x + rr.w - 46.0, rr.y + 4.0, 20.0, 19.0).contains(x, y) {
-                    return UiAction::PinClip(real_idx);
-                }
-                return UiAction::CopyClip(real_idx);
+    }
+
+    // Clipboard 3-col card grid
+    let indices = filtered_clip_indices(snap, ui);
+    let grid_top = left.y + 32.0;
+    let grid_h = (left.h - 34.0).max(60.0);
+    let cols = 3usize;
+    let gap = 8.0;
+    let card_w = ((left.w - gap * (cols - 1) as f32) / cols as f32).floor();
+    let card_h = ((grid_h - gap) * 0.5).clamp(84.0, 114.0);
+    let start_idx = ui.clip_scroll.saturating_mul(cols);
+
+    for (slot, &orig_idx) in indices.iter().skip(start_idx).take(cols * 2).enumerate() {
+        let col = slot % cols;
+        let row = slot / cols;
+        let r = RectDip::new(
+            left.x + col as f32 * (card_w + gap),
+            grid_top + row as f32 * (card_h + gap),
+            card_w,
+            card_h,
+        );
+        if r.contains(x, y) {
+            let pin_r = RectDip::new(r.x + r.w - 44.0, r.y + 5.0, 18.0, 18.0);
+            let del_r = RectDip::new(r.x + r.w - 23.0, r.y + 5.0, 18.0, 18.0);
+            if pin_r.contains(x, y) {
+                return UiAction::PinClip(orig_idx);
             }
+            if del_r.contains(x, y) {
+                return UiAction::DeleteClip(orig_idx);
+            }
+            return UiAction::PasteClip(orig_idx);
         }
     }
 
-    if right.contains(x, y) {
-        let ls_btn = RectDip::new(right.x + right.w - 112.0, right.y + 6.0, 102.0, 22.0);
-        if ls_btn.contains(x, y) {
-            return UiAction::ToggleLocalSend;
-        }
-        let files_top = right.y
-            + if snap.localsend_active {
-                if snap.transfer_progress.is_some() { 74.0 } else { 66.0 }
-            } else {
-                42.0
-            };
-        let row_h = 28.0;
-        let max_rows = (((right.y + right.h - files_top - 8.0) / row_h).floor().max(0.0)) as usize;
-        for i in 0..snap.files.len().min(max_rows) {
-            let fy = files_top + i as f32 * row_h;
-            let fr = RectDip::new(right.x + 6.0, fy, right.w - 12.0, row_h - 3.0);
-            if fr.contains(x, y) {
-                if RectDip::new(fr.x + fr.w - 22.0, fr.y + 3.0, 19.0, 19.0).contains(x, y) {
-                    return UiAction::RemoveStagedFile(i);
-                }
-                return UiAction::OpenStagedFile(i);
+    // File transfer rows
+    let files = filtered_file_indices(snap, ui);
+    let file_top = right.y + 32.0;
+    let file_h = (right.h - 34.0).max(60.0);
+    let row_h = 34.0;
+    let max_rows = (file_h / row_h).floor().max(1.0) as usize;
+    for (slot, &orig_idx) in files.iter().take(max_rows).enumerate() {
+        let fy = file_top + slot as f32 * row_h;
+        let fr = RectDip::new(right.x, fy, right.w, row_h - 4.0);
+        if fr.contains(x, y) {
+            let del = RectDip::new(fr.x + fr.w - 24.0, fr.y + 5.0, 20.0, 20.0);
+            if del.contains(x, y) {
+                return UiAction::RemoveStagedFile(orig_idx);
             }
+            return UiAction::OpenStagedFile(orig_idx);
         }
     }
+
     UiAction::None
 }

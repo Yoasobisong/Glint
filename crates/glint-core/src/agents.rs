@@ -62,6 +62,13 @@ fn scan_antigravity_brain(root: &Path, now: u64, out: &mut Vec<AgentSession>) {
         let phase = infer_phase_from_tail(&tail, age);
         let id = entry.file_name().to_string_lossy().to_string();
         let short_id = if id.len() > 8 { &id[..8] } else { &id };
+        let created = meta
+            .created()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(modified);
+        let duration_sec = modified.saturating_sub(created).max(1);
         out.push(AgentSession {
             key: format!("agy:{id}"),
             provider: AgentProvider::Antigravity,
@@ -70,6 +77,10 @@ fn scan_antigravity_brain(root: &Path, now: u64, out: &mut Vec<AgentSession>) {
                 .unwrap_or_else(|| format!("Antigravity · {short_id}")),
             directory: "Antigravity".to_string(),
             model: "Gemini".to_string(),
+            effort: String::new(),
+            status_detail: phase.label().to_string(),
+            duration_sec,
+            age_sec: age,
             updated_epoch_sec: modified,
         });
     }
@@ -117,6 +128,13 @@ fn scan_jsonl_dir(
             .and_then(|p| p.file_name())
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default();
+        let created = meta
+            .created()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(modified);
+        let duration_sec = modified.saturating_sub(created).max(1);
         out.push(AgentSession {
             key: format!("{}:{}", provider.name(), path.display()),
             provider,
@@ -124,6 +142,10 @@ fn scan_jsonl_dir(
             title: extract_title_hint(&tail).unwrap_or_else(|| format!("{} · {short}", provider.name())),
             directory: folder,
             model: provider.name().to_string(),
+            effort: String::new(),
+            status_detail: phase.label().to_string(),
+            duration_sec,
+            age_sec: age,
             updated_epoch_sec: modified,
         });
     }

@@ -2,14 +2,19 @@ use glint_core::Color4;
 use glint_platform::GpuBackdropCapture;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_POINT_2F, D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+    D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F,
+    D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+    D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
+    D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
+    D2D1_COLOR_SPACE_SRGB, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_EXTEND_MODE_CLAMP,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_PARAMETERS1,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
     D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
-    ID2D1SolidColorBrush,
+    ID2D1Geometry, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
@@ -26,7 +31,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
     DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory,
+    IDWriteTextFormat,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
@@ -48,13 +54,20 @@ pub enum TextStyle {
     PillTitle,
     TabLabel,
     PageHeading,
+    DisplayHero,
     MetricBig,
     MetricMid,
     Body,
+    BodyBold,
+    BodyCenter,
     BodyRight,
     Caption,
     CaptionRight,
     CaptionCenter,
+    WrapCaption,
+    Micro,
+    MicroRight,
+    MicroCenter,
 }
 
 /// Complete native Windows 11 GPU renderer:
@@ -74,7 +87,7 @@ pub struct RenderContext {
 
     dcomp_device: IDCompositionDevice,
     _dcomp_target: IDCompositionTarget,
-    _dcomp_visual: IDCompositionVisual,
+    dcomp_visual: IDCompositionVisual,
     dcomp_dirty: bool,
 
     glass: GlassPipeline,
@@ -86,13 +99,20 @@ pub struct RenderContext {
     fmt_pill: IDWriteTextFormat,
     fmt_tab: IDWriteTextFormat,
     fmt_heading: IDWriteTextFormat,
+    fmt_display_hero: IDWriteTextFormat,
     fmt_metric_big: IDWriteTextFormat,
     fmt_metric_mid: IDWriteTextFormat,
     fmt_body: IDWriteTextFormat,
+    fmt_body_bold: IDWriteTextFormat,
+    fmt_body_center: IDWriteTextFormat,
     fmt_body_right: IDWriteTextFormat,
     fmt_caption: IDWriteTextFormat,
     fmt_caption_right: IDWriteTextFormat,
     fmt_caption_center: IDWriteTextFormat,
+    fmt_wrap_caption: IDWriteTextFormat,
+    fmt_micro: IDWriteTextFormat,
+    fmt_micro_right: IDWriteTextFormat,
+    fmt_micro_center: IDWriteTextFormat,
 
     width_px: u32,
     height_px: u32,
@@ -178,6 +198,7 @@ impl RenderContext {
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
                 true,
+                false,
             )?;
             let fmt_pill = make_text_format(
                 &dwrite,
@@ -185,6 +206,7 @@ impl RenderContext {
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
                 true,
+                false,
             )?;
             let fmt_tab = make_text_format(
                 &dwrite,
@@ -192,12 +214,22 @@ impl RenderContext {
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
                 true,
+                false,
             )?;
             let fmt_heading = make_text_format(
                 &dwrite,
                 15.0,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
+                false,
+                false,
+            )?;
+            let fmt_display_hero = make_text_format(
+                &dwrite,
+                27.0,
+                DWRITE_FONT_WEIGHT_BOLD,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                false,
                 false,
             )?;
             let fmt_metric_big = make_text_format(
@@ -206,12 +238,14 @@ impl RenderContext {
                 DWRITE_FONT_WEIGHT_BOLD,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
                 false,
+                false,
             )?;
             let fmt_metric_mid = make_text_format(
                 &dwrite,
                 17.0,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
+                false,
                 false,
             )?;
             let fmt_body = make_text_format(
@@ -220,6 +254,23 @@ impl RenderContext {
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
                 true,
+                false,
+            )?;
+            let fmt_body_bold = make_text_format(
+                &dwrite,
+                12.0,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                true,
+                false,
+            )?;
+            let fmt_body_center = make_text_format(
+                &dwrite,
+                12.0,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+                true,
+                false,
             )?;
             let fmt_body_right = make_text_format(
                 &dwrite,
@@ -227,6 +278,7 @@ impl RenderContext {
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_TEXT_ALIGNMENT_TRAILING,
                 true,
+                false,
             )?;
             let fmt_caption = make_text_format(
                 &dwrite,
@@ -234,6 +286,7 @@ impl RenderContext {
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
                 true,
+                false,
             )?;
             let fmt_caption_right = make_text_format(
                 &dwrite,
@@ -241,6 +294,7 @@ impl RenderContext {
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_TEXT_ALIGNMENT_TRAILING,
                 true,
+                false,
             )?;
             let fmt_caption_center = make_text_format(
                 &dwrite,
@@ -248,6 +302,39 @@ impl RenderContext {
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
                 true,
+                false,
+            )?;
+            let fmt_wrap_caption = make_text_format(
+                &dwrite,
+                11.0,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                false,
+                true,
+            )?;
+            let fmt_micro = make_text_format(
+                &dwrite,
+                9.5,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                true,
+                false,
+            )?;
+            let fmt_micro_right = make_text_format(
+                &dwrite,
+                9.5,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+                true,
+                false,
+            )?;
+            let fmt_micro_center = make_text_format(
+                &dwrite,
+                9.5,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+                true,
+                false,
             )?;
 
             let mut me = Self {
@@ -262,7 +349,7 @@ impl RenderContext {
                 dwrite,
                 dcomp_device,
                 _dcomp_target: dcomp_target,
-                _dcomp_visual: dcomp_visual,
+                dcomp_visual,
                 dcomp_dirty: true,
                 glass,
                 backdrop,
@@ -272,13 +359,20 @@ impl RenderContext {
                 fmt_pill,
                 fmt_tab,
                 fmt_heading,
+                fmt_display_hero,
                 fmt_metric_big,
                 fmt_metric_mid,
                 fmt_body,
+                fmt_body_bold,
+                fmt_body_center,
                 fmt_body_right,
                 fmt_caption,
                 fmt_caption_right,
                 fmt_caption_center,
+                fmt_wrap_caption,
+                fmt_micro,
+                fmt_micro_right,
+                fmt_micro_center,
                 width_px: w,
                 height_px: h,
                 dpi: dpi as f32,
@@ -369,6 +463,16 @@ impl RenderContext {
         self.backdrop.invalidate();
     }
 
+    /// Shifts the DirectComposition visual inside a tightly-cropped HWND so transparent
+    /// screen regions outside the pill/panel remain 100% click-through to all other apps.
+    pub fn set_visual_offset(&mut self, ox_px: f32, oy_px: f32) {
+        unsafe {
+            let _ = self.dcomp_visual.SetOffsetX2(ox_px);
+            let _ = self.dcomp_visual.SetOffsetY2(oy_px);
+        }
+        self.dcomp_dirty = true;
+    }
+
     pub fn render_frame<F>(
         &mut self,
         glass_params: &GlassDrawParams,
@@ -397,13 +501,20 @@ impl RenderContext {
                 fmt_pill: &self.fmt_pill,
                 fmt_tab: &self.fmt_tab,
                 fmt_heading: &self.fmt_heading,
+                fmt_display_hero: &self.fmt_display_hero,
                 fmt_metric_big: &self.fmt_metric_big,
                 fmt_metric_mid: &self.fmt_metric_mid,
                 fmt_body: &self.fmt_body,
+                fmt_body_bold: &self.fmt_body_bold,
+                fmt_body_center: &self.fmt_body_center,
                 fmt_body_right: &self.fmt_body_right,
                 fmt_caption: &self.fmt_caption,
                 fmt_caption_right: &self.fmt_caption_right,
                 fmt_caption_center: &self.fmt_caption_center,
+                fmt_wrap_caption: &self.fmt_wrap_caption,
+                fmt_micro: &self.fmt_micro,
+                fmt_micro_right: &self.fmt_micro_right,
+                fmt_micro_center: &self.fmt_micro_center,
             };
             draw_ui(&self.d2d_factory, &self.d2d_ctx, &mut painter);
             let end_res = self.d2d_ctx.EndDraw(None, None);
@@ -433,13 +544,20 @@ pub struct UiPainter<'a> {
     fmt_pill: &'a IDWriteTextFormat,
     fmt_tab: &'a IDWriteTextFormat,
     fmt_heading: &'a IDWriteTextFormat,
+    fmt_display_hero: &'a IDWriteTextFormat,
     fmt_metric_big: &'a IDWriteTextFormat,
     fmt_metric_mid: &'a IDWriteTextFormat,
     fmt_body: &'a IDWriteTextFormat,
+    fmt_body_bold: &'a IDWriteTextFormat,
+    fmt_body_center: &'a IDWriteTextFormat,
     fmt_body_right: &'a IDWriteTextFormat,
     fmt_caption: &'a IDWriteTextFormat,
     fmt_caption_right: &'a IDWriteTextFormat,
     fmt_caption_center: &'a IDWriteTextFormat,
+    fmt_wrap_caption: &'a IDWriteTextFormat,
+    fmt_micro: &'a IDWriteTextFormat,
+    fmt_micro_right: &'a IDWriteTextFormat,
+    fmt_micro_center: &'a IDWriteTextFormat,
 }
 
 impl<'a> UiPainter<'a> {
@@ -665,13 +783,20 @@ impl<'a> UiPainter<'a> {
             TextStyle::PillTitle => self.fmt_pill,
             TextStyle::TabLabel => self.fmt_tab,
             TextStyle::PageHeading => self.fmt_heading,
+            TextStyle::DisplayHero => self.fmt_display_hero,
             TextStyle::MetricBig => self.fmt_metric_big,
             TextStyle::MetricMid => self.fmt_metric_mid,
             TextStyle::Body => self.fmt_body,
+            TextStyle::BodyBold => self.fmt_body_bold,
+            TextStyle::BodyCenter => self.fmt_body_center,
             TextStyle::BodyRight => self.fmt_body_right,
             TextStyle::Caption => self.fmt_caption,
             TextStyle::CaptionRight => self.fmt_caption_right,
             TextStyle::CaptionCenter => self.fmt_caption_center,
+            TextStyle::WrapCaption => self.fmt_wrap_caption,
+            TextStyle::Micro => self.fmt_micro,
+            TextStyle::MicroRight => self.fmt_micro_right,
+            TextStyle::MicroCenter => self.fmt_micro_center,
         };
         let wide: Vec<u16> = text.encode_utf16().collect();
         let rect = D2D_RECT_F {
@@ -692,6 +817,306 @@ impl<'a> UiPainter<'a> {
         }
     }
 
+    /// Draws an iOS 26 / BrimDeck `ControlTile.Glass()` surface:
+    /// sheer luminous frosted body, subtle top-edge sheen, and 45° diagonal dual-catchlight glass rim.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_glass_tile(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+        is_glass: bool,
+        is_light: bool,
+        hovered: bool,
+        alpha: f32,
+    ) {
+        if w <= 1.0 || h <= 1.0 || alpha <= 0.002 {
+            return;
+        }
+        let body = if is_glass {
+            if is_light {
+                Color4::new(1.0, 1.0, 1.0, 0.34 * alpha)
+            } else {
+                Color4::new(0.11, 0.13, 0.16, 0.44 * alpha)
+            }
+        } else if is_light {
+            Color4::new(0.92, 0.92, 0.94, 0.94 * alpha)
+        } else {
+            Color4::new(0.085, 0.085, 0.095, 0.95 * alpha)
+        };
+        self.fill_round_rect(x, y, w, h, r, body);
+
+        if is_glass && h > 16.0 {
+            let sheen_top = if is_light {
+                Color4::new(1.0, 1.0, 1.0, 0.32 * alpha)
+            } else {
+                Color4::new(1.0, 1.0, 1.0, 0.09 * alpha)
+            };
+            self.fill_round_rect_gradient(
+                x,
+                y,
+                w,
+                h * 0.48,
+                r,
+                sheen_top,
+                Color4::new(1.0, 1.0, 1.0, 0.0),
+                false,
+            );
+        }
+
+        if hovered {
+            let hov = if is_light {
+                Color4::new(1.0, 1.0, 1.0, 0.24 * alpha)
+            } else {
+                Color4::new(1.0, 1.0, 1.0, 0.11 * alpha)
+            };
+            self.fill_round_rect(x, y, w, h, r, hov);
+        }
+
+        // Signature 45° diagonal dual-catchlight glass rim (bright top-left + counter bottom-right)
+        let (c0, c1, c2, c3) = if is_glass {
+            if is_light {
+                (
+                    Color4::new(1.0, 1.0, 1.0, 0.85 * alpha),
+                    Color4::new(1.0, 1.0, 1.0, 0.18 * alpha),
+                    Color4::new(1.0, 1.0, 1.0, 0.20 * alpha),
+                    Color4::new(1.0, 1.0, 1.0, 0.65 * alpha),
+                )
+            } else {
+                (
+                    Color4::new(1.0, 1.0, 1.0, 0.38 * alpha),
+                    Color4::new(1.0, 1.0, 1.0, 0.06 * alpha),
+                    Color4::new(1.0, 1.0, 1.0, 0.08 * alpha),
+                    Color4::new(1.0, 1.0, 1.0, 0.26 * alpha),
+                )
+            }
+        } else if is_light {
+            (
+                Color4::new(0.0, 0.0, 0.0, 0.10 * alpha),
+                Color4::new(0.0, 0.0, 0.0, 0.07 * alpha),
+                Color4::new(0.0, 0.0, 0.0, 0.07 * alpha),
+                Color4::new(0.0, 0.0, 0.0, 0.10 * alpha),
+            )
+        } else {
+            (
+                Color4::new(1.0, 1.0, 1.0, 0.13 * alpha),
+                Color4::new(1.0, 1.0, 1.0, 0.06 * alpha),
+                Color4::new(1.0, 1.0, 1.0, 0.06 * alpha),
+                Color4::new(1.0, 1.0, 1.0, 0.10 * alpha),
+            )
+        };
+        let stops = [
+            D2D1_GRADIENT_STOP { position: 0.0, color: to_d2d_color(c0) },
+            D2D1_GRADIENT_STOP { position: 0.35, color: to_d2d_color(c1) },
+            D2D1_GRADIENT_STOP { position: 0.68, color: to_d2d_color(c2) },
+            D2D1_GRADIENT_STOP { position: 1.0, color: to_d2d_color(c3) },
+        ];
+        unsafe {
+            if let Ok(col) = self.d2d.CreateGradientStopCollection(
+                &stops,
+                D2D1_COLOR_SPACE_SRGB,
+                D2D1_COLOR_SPACE_SRGB,
+                D2D1_BUFFER_PRECISION_8BPC_UNORM,
+                D2D1_EXTEND_MODE_CLAMP,
+                D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
+            ) {
+                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: D2D_POINT_2F { x, y },
+                    endPoint: D2D_POINT_2F { x: x + w, y: y + h },
+                };
+                if let Ok(grad) = self.d2d.CreateLinearGradientBrush(&props, None, &col) {
+                    let rr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: x + 0.5,
+                            top: y + 0.5,
+                            right: x + w - 0.5,
+                            bottom: y + h - 0.5,
+                        },
+                        radiusX: (r - 0.5).max(0.0),
+                        radiusY: (r - 0.5).max(0.0),
+                    };
+                    self.d2d.DrawRoundedRectangle(&rr, &grad, 1.0, None);
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_round_rect_gradient(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+        start_col: Color4,
+        end_col: Color4,
+        diagonal: bool,
+    ) {
+        if w <= 0.5 || h <= 0.5 || (start_col.a <= 0.001 && end_col.a <= 0.001) {
+            return;
+        }
+        let stops = [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: to_d2d_color(start_col),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: to_d2d_color(end_col),
+            },
+        ];
+        unsafe {
+            if let Ok(col) = self.d2d.CreateGradientStopCollection(
+                &stops,
+                D2D1_COLOR_SPACE_SRGB,
+                D2D1_COLOR_SPACE_SRGB,
+                D2D1_BUFFER_PRECISION_8BPC_UNORM,
+                D2D1_EXTEND_MODE_CLAMP,
+                D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
+            ) {
+                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: D2D_POINT_2F { x, y },
+                    endPoint: D2D_POINT_2F {
+                        x: if diagonal { x + w } else { x },
+                        y: y + h,
+                    },
+                };
+                if let Ok(grad) = self.d2d.CreateLinearGradientBrush(&props, None, &col) {
+                    let rr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: x,
+                            top: y,
+                            right: x + w,
+                            bottom: y + h,
+                        },
+                        radiusX: r,
+                        radiusY: r,
+                    };
+                    self.d2d.FillRoundedRectangle(&rr, &grad);
+                }
+            }
+        }
+    }
+
+    /// Pushes a rounded-rectangle clip layer (must be paired with `pop_round_clip`).
+    pub fn push_round_clip(&self, x: f32, y: f32, w: f32, h: f32, r: f32) -> bool {
+        let rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            },
+            radiusX: r,
+            radiusY: r,
+        };
+        unsafe {
+            if let Ok(geo) = self.factory.CreateRoundedRectangleGeometry(&rr) {
+                let mask: ID2D1Geometry = geo.into();
+                let params = D2D1_LAYER_PARAMETERS1 {
+                    contentBounds: rr.rect,
+                    geometricMask: std::mem::ManuallyDrop::new(Some(mask)),
+                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: windows::Foundation::Numerics::Matrix3x2::identity(),
+                    opacity: 1.0,
+                    opacityBrush: std::mem::ManuallyDrop::new(None),
+                    layerOptions: Default::default(),
+                };
+                self.d2d.PushLayer(&params, None);
+                // Drop geometricMask after PushLayer copied its reference
+                let mut params = params;
+                std::mem::ManuallyDrop::drop(&mut params.geometricMask);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn pop_round_clip(&self) {
+        unsafe {
+            self.d2d.PopLayer();
+        }
+    }
+
+    /// Draws an in-memory BGRA32 image clipped smoothly inside a rounded rectangle (aspect-fill cover).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_bgra_bitmap(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+        img_w: u32,
+        img_h: u32,
+        bgra: &[u8],
+        alpha: f32,
+    ) {
+        if img_w == 0 || img_h == 0 || bgra.len() < (img_w * img_h * 4) as usize || alpha <= 0.01 {
+            return;
+        }
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+            ..Default::default()
+        };
+        unsafe {
+            let Ok(bmp) = self.d2d.CreateBitmap(
+                D2D_SIZE_U {
+                    width: img_w,
+                    height: img_h,
+                },
+                Some(bgra.as_ptr() as *const std::ffi::c_void),
+                img_w * 4,
+                &props,
+            ) else {
+                return;
+            };
+            let clipped = self.push_round_clip(x, y, w, h, r);
+            // Aspect-fill center crop
+            let src_ar = img_w as f32 / img_h as f32;
+            let dst_ar = w / h.max(1.0);
+            let (sx, sy, sw, sh) = if src_ar > dst_ar {
+                let keep_w = img_h as f32 * dst_ar;
+                ((img_w as f32 - keep_w) * 0.5, 0.0, keep_w, img_h as f32)
+            } else {
+                let keep_h = img_w as f32 / dst_ar;
+                (0.0, (img_h as f32 - keep_h) * 0.5, img_w as f32, keep_h)
+            };
+            let dst_rect = D2D_RECT_F {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            };
+            let src_rect = D2D_RECT_F {
+                left: sx,
+                top: sy,
+                right: sx + sw,
+                bottom: sy + sh,
+            };
+            self.d2d.DrawBitmap(
+                &bmp,
+                Some(&dst_rect),
+                alpha,
+                D2D1_INTERPOLATION_MODE_LINEAR,
+                Some(&src_rect),
+                None,
+            );
+            if clipped {
+                self.pop_round_clip();
+            }
+        }
+    }
+
     pub fn push_clip(&self, x: f32, y: f32, w: f32, h: f32) {
         let rect = D2D_RECT_F {
             left: x,
@@ -702,7 +1127,7 @@ impl<'a> UiPainter<'a> {
         unsafe {
             self.d2d.PushAxisAlignedClip(
                 &rect,
-                windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
             );
         }
     }
@@ -714,12 +1139,22 @@ impl<'a> UiPainter<'a> {
     }
 }
 
+fn to_d2d_color(c: Color4) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: c.r,
+        g: c.g,
+        b: c.b,
+        a: c.a,
+    }
+}
+
 fn make_text_format(
     dwrite: &IDWriteFactory,
     size: f32,
     weight: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT,
     align: DWRITE_TEXT_ALIGNMENT,
     center_v: bool,
+    wrap: bool,
 ) -> windows::core::Result<IDWriteTextFormat> {
     unsafe {
         let fmt = dwrite.CreateTextFormat(
@@ -737,7 +1172,11 @@ fn make_text_format(
         } else {
             DWRITE_PARAGRAPH_ALIGNMENT_NEAR
         });
-        let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        let _ = fmt.SetWordWrapping(if wrap {
+            DWRITE_WORD_WRAPPING_WRAP
+        } else {
+            DWRITE_WORD_WRAPPING_NO_WRAP
+        });
         Ok(fmt)
     }
 }

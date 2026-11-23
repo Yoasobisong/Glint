@@ -20,8 +20,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE,
     SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowDisplayAffinity, SetWindowPos,
     SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE,
-    WH_MOUSE_LL, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_HOTKEY,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
+    WH_MOUSE_LL, WM_APP, WM_CHAR, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES,
+    WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
     WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_ACCEPTFILES, WS_EX_NOACTIVATE,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -46,6 +46,8 @@ pub enum PlatformEvent {
     DroppedFiles(Vec<PathBuf>),
     Hotkey(i32),
     EscapePressed,
+    BackspacePressed,
+    CharInput(char),
     OutsideClick,
     DragChanged(bool),
     SettingsChanged,
@@ -61,6 +63,7 @@ thread_local! {
     static TRACKING_LEAVE: RefCell<bool> = const { RefCell::new(false) };
     static CURRENT_SCALE: RefCell<f32> = const { RefCell::new(1.0) };
     static HIT_RECT_PX: RefCell<(i32, i32, i32, i32)> = const { RefCell::new((0, 0, 9999, 9999)) };
+    static CROP_OFFSET_PX: RefCell<(i32, i32)> = const { RefCell::new((0, 0)) };
 }
 
 static OUTSIDE_HOOK_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -240,30 +243,55 @@ impl WindowHost {
         size_changed
     }
 
-    /// Updates the hit-test bounds of the island.
-    /// Note: Avoid calling `SetWindowRgn` on a `WS_EX_NOREDIRECTIONBITMAP` DirectComposition
-    /// window — instead keep the live pill rect for `WM_NCHITTEST` and resize the HWND
-    /// bounds cleanly only when switching between collapsed and expanded states.
+    /// Tightly crops the Win32 HWND around the live island + Agent orbs while keeping the
+    /// underlying DirectComposition SwapChain fixed at full canvas size (zero reallocation).
+    /// Returns `Some((offset_x_px, offset_y_px))` to pass to `RenderContext::set_visual_offset`
+    /// whenever the crop changed so transparent space outside the pill is 100% click-through
+    /// to ALL other Windows applications!
     pub fn update_hit_region(
         &mut self,
         left_dip: f32,
         top_dip: f32,
         w_dip: f32,
         h_dip: f32,
-        radius_dip: f32,
-    ) {
+        _radius_dip: f32,
+    ) -> Option<(f32, f32)> {
         let s = self.monitor.scale;
-        let l = (left_dip * s).floor() as i32;
-        let t = (top_dip * s).floor() as i32;
-        let r = ((left_dip + w_dip) * s).ceil() as i32;
-        let b = ((top_dip + h_dip) * s).ceil() as i32;
-        let rad = (radius_dip * s).round() as i32;
-        let key = (l, t, r, b, rad);
+        let pad_px = (12.0 * s).ceil() as i32;
+        let max_w = self.px_w as i32;
+        let max_h = self.px_h as i32;
+        let crop_l = ((left_dip * s).floor() as i32 - pad_px).clamp(0, max_w - 32);
+        let crop_t = ((top_dip * s).floor() as i32 - pad_px).clamp(0, max_h - 16);
+        let crop_r = (((left_dip + w_dip) * s).ceil() as i32 + pad_px).clamp(crop_l + 32, max_w);
+        let crop_b = (((top_dip + h_dip) * s).ceil() as i32 + pad_px).clamp(crop_t + 16, max_h);
+        let crop_w = crop_r - crop_l;
+        let crop_h = crop_b - crop_t;
+
+        let local_l = (left_dip * s).floor() as i32 - crop_l;
+        let local_t = (top_dip * s).floor() as i32 - crop_t;
+        let local_r = ((left_dip + w_dip) * s).ceil() as i32 - crop_l;
+        let local_b = ((top_dip + h_dip) * s).ceil() as i32 - crop_t;
+
+        let key = (crop_l, crop_t, crop_w, crop_h, local_r);
         if key == self.last_region {
-            return;
+            return None;
         }
         self.last_region = key;
-        HIT_RECT_PX.with(|hr| *hr.borrow_mut() = (l, t, r, b));
+        HIT_RECT_PX.with(|hr| *hr.borrow_mut() = (local_l, local_t, local_r, local_b));
+        CROP_OFFSET_PX.with(|co| *co.borrow_mut() = (crop_l, crop_t));
+
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                None,
+                self.screen_x + crop_l,
+                self.screen_y + crop_t,
+                crop_w,
+                crop_h,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            );
+        }
+        Some((-(crop_l as f32), -(crop_t as f32)))
     }
 
     /// Installs a lightweight low-level mouse hook ONLY while the island is expanded
@@ -326,8 +354,9 @@ fn push_event(ev: PlatformEvent) {
 fn lparam_to_dip(lp: LPARAM) -> (f32, f32) {
     let x = (lp.0 & 0xFFFF) as i16 as f32;
     let y = ((lp.0 >> 16) & 0xFFFF) as i16 as f32;
+    let (ox, oy) = CROP_OFFSET_PX.with(|co| *co.borrow());
     let scale = CURRENT_SCALE.with(|s| *s.borrow());
-    (x / scale, y / scale)
+    ((x + ox as f32) / scale, (y + oy as f32) / scale)
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -414,6 +443,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_KEYDOWN => {
             if wparam.0 == 0x1B {
                 push_event(PlatformEvent::EscapePressed);
+            } else if wparam.0 == 0x08 {
+                push_event(PlatformEvent::BackspacePressed);
+            }
+            LRESULT(0)
+        }
+        WM_CHAR => {
+            if let Some(ch) = char::from_u32(wparam.0 as u32) {
+                if !ch.is_control() {
+                    push_event(PlatformEvent::CharInput(ch));
+                }
             }
             LRESULT(0)
         }
