@@ -15,10 +15,31 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MsgWaitForMultipleObjects, QS_ALLINPUT,
 };
 
+fn log_line(msg: &str) {
+    let path = GlintConfig::default_path()
+        .parent()
+        .map(|p| p.join("glint.log"))
+        .unwrap_or_else(|| std::path::PathBuf::from("glint.log"));
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        use std::io::Write;
+        let _ = writeln!(f, "{msg}");
+    }
+}
+
 fn main() {
     let _instance = match SingleInstanceGuard::acquire() {
         Some(g) => g,
-        None => return,
+        None => {
+            log_line("Already running; exiting duplicate instance.");
+            return;
+        }
     };
 
     enable_per_monitor_dpi();
@@ -26,7 +47,10 @@ fn main() {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
 
-    let _ = run_app();
+    log_line("=== Glint startup ===");
+    if let Err(err) = run_app() {
+        log_line(&format!("FATAL run_app error: {err:?}"));
+    }
 
     unsafe {
         CoUninitialize();
@@ -46,7 +70,21 @@ fn run_app() -> windows::core::Result<()> {
     let tray = TrayIcon::new(host.hwnd());
 
     let (px_w, px_h) = host.pixel_size();
+    let (sx0, sy0) = host.screen_origin();
+    log_line(&format!(
+        "Window created hwnd={:?} origin=({},{}) px={}x{} dpi={}",
+        host.hwnd().0,
+        sx0,
+        sy0,
+        px_w,
+        px_h,
+        host.monitor().dpi
+    ));
     let mut renderer = RenderContext::new(host.hwnd(), px_w, px_h, host.monitor().dpi)?;
+    log_line(&format!(
+        "RenderContext ready; live_backdrop={}",
+        renderer.has_live_backdrop()
+    ));
     let mut state = IslandState::new(
         config.theme,
         config.expanded_refraction,
@@ -60,6 +98,7 @@ fn run_app() -> windows::core::Result<()> {
     let mut dirty = true;
     let mut animating = true;
     let mut running = true;
+    let mut frames_rendered: u64 = 0;
 
     while running {
         if !host.pump_events(&mut events) {
@@ -263,9 +302,21 @@ fn run_app() -> windows::core::Result<()> {
             };
 
             let wave_color = config.wave_color();
-            renderer.render_frame(&glass_params, |factory, d2d, painter| {
-                draw_island_ui(factory, d2d, painter, &state, wave_color, hovered_pt);
-            });
+            let (end_res, pres_res) =
+                renderer.render_frame(&glass_params, |factory, d2d, painter| {
+                    draw_island_ui(factory, d2d, painter, &state, wave_color, hovered_pt);
+                });
+            frames_rendered += 1;
+            if frames_rendered <= 3 || end_res.is_err() || pres_res.is_err() {
+                log_line(&format!(
+                    "Frame #{frames_rendered}: rect=({:.1},{:.1},{:.1}x{:.1}) backdrop={} end={end_res:?} present={pres_res:?}",
+                    layout.island.x,
+                    layout.island.y,
+                    layout.island.w,
+                    layout.island.h,
+                    renderer.has_live_backdrop()
+                ));
+            }
         }
 
         // Dynamic Frame Pacing:

@@ -6,7 +6,7 @@ use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT,
     POINT, RECT, WPARAM,
 };
-use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -20,7 +20,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOZORDER, SetWindowDisplayAffinity, SetWindowPos, SetWindowsHookExW, ShowWindow,
     TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE, WH_MOUSE_LL, WM_APP,
     WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSEXW,
+    HTCLIENT, HTTRANSPARENT, WS_EX_NOACTIVATE,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::PCWSTR;
@@ -50,6 +51,7 @@ thread_local! {
     static EVENT_QUEUE: RefCell<VecDeque<PlatformEvent>> = RefCell::new(VecDeque::with_capacity(32));
     static TRACKING_LEAVE: RefCell<bool> = const { RefCell::new(false) };
     static CURRENT_SCALE: RefCell<f32> = const { RefCell::new(1.0) };
+    static HIT_RECT_PX: RefCell<(i32, i32, i32, i32)> = const { RefCell::new((0, 0, 9999, 9999)) };
 }
 
 static OUTSIDE_HOOK_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -207,30 +209,30 @@ impl WindowHost {
         size_changed
     }
 
-    /// Clips the hit-test and composition region tightly to the live island capsule so
-    /// clicks anywhere outside the visible island pass straight through to underlying apps!
-    pub fn update_hit_region(&mut self, left_dip: f32, top_dip: f32, w_dip: f32, h_dip: f32, radius_dip: f32) {
+    /// Updates the hit-test bounds of the island.
+    /// Note: Avoid calling `SetWindowRgn` on a `WS_EX_NOREDIRECTIONBITMAP` DirectComposition
+    /// window — instead keep the live pill rect for `WM_NCHITTEST` and resize the HWND
+    /// bounds cleanly only when switching between collapsed and expanded states.
+    pub fn update_hit_region(
+        &mut self,
+        left_dip: f32,
+        top_dip: f32,
+        w_dip: f32,
+        h_dip: f32,
+        radius_dip: f32,
+    ) {
         let s = self.monitor.scale;
-        let pad = (2.0 * s).ceil() as i32;
-        let l = ((left_dip * s).floor() as i32 - pad).max(0);
-        let t = ((top_dip * s).floor() as i32 - pad).max(0);
-        let r = (((left_dip + w_dip) * s).ceil() as i32 + pad).min(self.px_w as i32);
-        let b = (((top_dip + h_dip) * s).ceil() as i32 + pad).min(self.px_h as i32);
-        let rad = ((radius_dip * s * 2.0).round() as i32).max(2);
+        let l = (left_dip * s).floor() as i32;
+        let t = (top_dip * s).floor() as i32;
+        let r = ((left_dip + w_dip) * s).ceil() as i32;
+        let b = ((top_dip + h_dip) * s).ceil() as i32;
+        let rad = (radius_dip * s).round() as i32;
         let key = (l, t, r, b, rad);
         if key == self.last_region {
             return;
         }
         self.last_region = key;
-        unsafe {
-            let rgn = CreateRoundRectRgn(l, t, r + 1, b + 1, rad, rad);
-            if !rgn.is_invalid() {
-                // Ownership of `rgn` transfers to Windows when SetWindowRgn succeeds
-                if SetWindowRgn(self.hwnd, rgn, false) == 0 {
-                    let _ = DeleteObject(rgn);
-                }
-            }
-        }
+        HIT_RECT_PX.with(|hr| *hr.borrow_mut() = (l, t, r, b));
     }
 
     /// Installs a lightweight low-level mouse hook ONLY while the island is expanded
@@ -299,6 +301,24 @@ fn lparam_to_dip(lp: LPARAM) -> (f32, f32) {
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        WM_NCHITTEST => {
+            let mut pt = POINT {
+                x: (lparam.0 & 0xFFFF) as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+            };
+            unsafe {
+                let _ = ScreenToClient(hwnd, &mut pt);
+            }
+            let inside = HIT_RECT_PX.with(|hr| {
+                let (l, t, r, b) = *hr.borrow();
+                pt.x >= l && pt.x <= r && pt.y >= t && pt.y <= b
+            });
+            LRESULT(if inside {
+                HTCLIENT as isize
+            } else {
+                HTTRANSPARENT as isize
+            })
+        }
         WM_MOUSEMOVE => {
             TRACKING_LEAVE.with(|t| {
                 if !*t.borrow() {

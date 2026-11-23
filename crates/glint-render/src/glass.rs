@@ -1,11 +1,13 @@
 use glint_core::Color4;
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_CONSTANT_BUFFER, D3D11_BUFFER_DESC, D3D11_COMPARISON_NEVER, D3D11_CPU_ACCESS_WRITE,
+    D3D11_BIND_CONSTANT_BUFFER, D3D11_BLEND_DESC, D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL,
+    D3D11_COMPARISON_NEVER, D3D11_CPU_ACCESS_WRITE, D3D11_CULL_NONE, D3D11_FILL_SOLID,
     D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE,
-    D3D11_SAMPLER_DESC, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT,
-    ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11RenderTargetView,
-    ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11VertexShader,
+    D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SAMPLER_DESC,
+    D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT, ID3D11BlendState,
+    ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11RasterizerState,
+    ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11VertexShader,
 };
 
 const VS_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/liquid_glass_vs.cso"));
@@ -48,6 +50,8 @@ pub struct GlassPipeline {
     ps: ID3D11PixelShader,
     cb: ID3D11Buffer,
     sampler: ID3D11SamplerState,
+    rasterizer: ID3D11RasterizerState,
+    blend: ID3D11BlendState,
 }
 
 impl GlassPipeline {
@@ -80,11 +84,32 @@ impl GlassPipeline {
             let mut sampler = None;
             device.CreateSamplerState(&samp_desc, Some(&mut sampler))?;
 
+            let rs_desc = D3D11_RASTERIZER_DESC {
+                FillMode: D3D11_FILL_SOLID,
+                CullMode: D3D11_CULL_NONE,
+                DepthClipEnable: false.into(),
+                ScissorEnable: false.into(),
+                ..Default::default()
+            };
+            let mut rasterizer = None;
+            device.CreateRasterizerState(&rs_desc, Some(&mut rasterizer))?;
+
+            let mut blend_desc = D3D11_BLEND_DESC::default();
+            blend_desc.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+                BlendEnable: false.into(),
+                RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+                ..Default::default()
+            };
+            let mut blend = None;
+            device.CreateBlendState(&blend_desc, Some(&mut blend))?;
+
             Ok(Self {
                 vs: vs.unwrap(),
                 ps: ps.unwrap(),
                 cb: cb.unwrap(),
                 sampler: sampler.unwrap(),
+                rasterizer: rasterizer.unwrap(),
+                blend: blend.unwrap(),
             })
         }
     }
@@ -136,9 +161,14 @@ impl GlassPipeline {
                 context.Unmap(&self.cb, 0);
             }
 
+            // Reset all D3D11 pipeline state cleanly (Direct2D mutates shared device context state!)
             let clear = [0.0_f32; 4];
             context.ClearRenderTargetView(rtv, &clear);
             context.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
+            context.OMSetBlendState(&self.blend, None, 0xFFFF_FFFF);
+            context.OMSetDepthStencilState(None, 0);
+            context.RSSetState(&self.rasterizer);
+            context.RSSetScissorRects(None);
             let vp = D3D11_VIEWPORT {
                 TopLeftX: 0.0,
                 TopLeftY: 0.0,
@@ -148,8 +178,12 @@ impl GlassPipeline {
                 MaxDepth: 1.0,
             };
             context.RSSetViewports(Some(&[vp]));
+            context.IASetInputLayout(None);
             context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             context.VSSetShader(&self.vs, None);
+            context.GSSetShader(None, None);
+            context.HSSetShader(None, None);
+            context.DSSetShader(None, None);
             context.PSSetShader(&self.ps, None);
             context.PSSetConstantBuffers(0, Some(&[Some(self.cb.clone())]));
             context.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));

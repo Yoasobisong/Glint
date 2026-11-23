@@ -63,9 +63,10 @@ pub struct RenderContext {
     d2d_target: Option<ID2D1Bitmap1>,
     dwrite: IDWriteFactory,
 
-    _dcomp_device: IDCompositionDevice,
+    dcomp_device: IDCompositionDevice,
     _dcomp_target: IDCompositionTarget,
     _dcomp_visual: IDCompositionVisual,
+    dcomp_dirty: bool,
 
     glass: GlassPipeline,
     backdrop: GpuBackdropCapture,
@@ -172,9 +173,10 @@ impl RenderContext {
                 d2d_ctx,
                 d2d_target: None,
                 dwrite,
-                _dcomp_device: dcomp_device,
+                dcomp_device,
                 _dcomp_target: dcomp_target,
                 _dcomp_visual: dcomp_visual,
+                dcomp_dirty: true,
                 glass,
                 backdrop,
                 brush_cache,
@@ -273,7 +275,7 @@ impl RenderContext {
         self.backdrop.invalidate();
     }
 
-    pub fn render_frame<F>(&mut self, glass_params: &GlassDrawParams, draw_ui: F)
+    pub fn render_frame<F>(&mut self, glass_params: &GlassDrawParams, draw_ui: F) -> (windows::core::Result<()>, windows::core::Result<()>)
     where
         F: FnOnce(&ID2D1Factory1, &ID2D1DeviceContext, &mut UiPainter<'_>),
     {
@@ -298,11 +300,16 @@ impl RenderContext {
                 fmt_caption: &self.fmt_caption,
             };
             draw_ui(&self.d2d_factory, &self.d2d_ctx, &mut painter);
-            let _ = self.d2d_ctx.EndDraw(None, None);
-            let _ = self.swap_chain.Present(
-                1,
-                windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0),
-            );
+            let end_res = self.d2d_ctx.EndDraw(None, None);
+            let pres_res = self
+                .swap_chain
+                .Present(1, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0))
+                .ok();
+            if self.dcomp_dirty {
+                let _ = self.dcomp_device.Commit();
+                self.dcomp_dirty = false;
+            }
+            (end_res, pres_res)
         }
     }
 }

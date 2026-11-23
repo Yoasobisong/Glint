@@ -24,11 +24,11 @@ struct VSOut
     float2 uv  : TEXCOORD0;
 };
 
-// Full-screen triangle (3 vertices, zero vertex buffer)
+// Full-screen triangle (3 vertices, CLOCKWISE in D3D11 NDC, zero vertex buffer)
 VSOut VSMain(uint vid : SV_VertexID)
 {
     VSOut o;
-    float2 pos = float2((vid == 2) ? 3.0 : -1.0, (vid == 1) ? -3.0 : 1.0);
+    float2 pos = float2((vid == 1) ? 3.0 : -1.0, (vid == 2) ? -3.0 : 1.0);
     o.pos = float4(pos, 0.0, 1.0);
     o.uv = float2(pos.x * 0.5 + 0.5, 0.5 - pos.y * 0.5);
     return o;
