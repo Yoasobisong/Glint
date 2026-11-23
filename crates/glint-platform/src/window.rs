@@ -1,0 +1,403 @@
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicIsize, Ordering};
+
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT,
+    POINT, RECT, WPARAM,
+};
+use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
+const WM_MOUSELEAVE: u32 = 0x02A3;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CS_HREDRAW, CS_VREDRAW, CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    DispatchMessageW, GetWindowRect, HHOOK, IDC_ARROW, LoadCursorW, MSG, PM_REMOVE, PeekMessageW,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+    SWP_NOZORDER, SetWindowDisplayAffinity, SetWindowPos, SetWindowsHookExW, ShowWindow,
+    TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE, WH_MOUSE_LL, WM_APP,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
+use windows::core::PCWSTR;
+
+use crate::dpi::{MonitorGeometry, primary_monitor_geometry};
+use crate::drag_watch::WM_GLINT_DRAG_CHANGED;
+use crate::tray::WM_GLINT_TRAY;
+
+const WM_GLINT_OUTSIDE_CLICK: u32 = WM_APP + 15;
+
+#[derive(Debug, Clone, Copy)]
+pub enum PlatformEvent {
+    MouseMove { x_dip: f32, y_dip: f32 },
+    MouseLeave,
+    LeftClick { x_dip: f32, y_dip: f32 },
+    RightClick { x_dip: f32, y_dip: f32 },
+    MouseWheel { delta_steps: i32 },
+    OutsideClick,
+    DragChanged(bool),
+    TrayLeftClick,
+    TrayRightClick,
+    DpiOrDisplayChanged,
+    Quit,
+}
+
+thread_local! {
+    static EVENT_QUEUE: RefCell<VecDeque<PlatformEvent>> = RefCell::new(VecDeque::with_capacity(32));
+    static TRACKING_LEAVE: RefCell<bool> = const { RefCell::new(false) };
+    static CURRENT_SCALE: RefCell<f32> = const { RefCell::new(1.0) };
+}
+
+static OUTSIDE_HOOK_HWND: AtomicIsize = AtomicIsize::new(0);
+
+/// Named mutex preventing duplicate Glint instances.
+pub struct SingleInstanceGuard {
+    handle: HANDLE,
+}
+
+impl SingleInstanceGuard {
+    pub fn acquire() -> Option<Self> {
+        let name: Vec<u16> = "Local\\Glint.DynamicIsland.SingleInstance\0"
+            .encode_utf16()
+            .collect();
+        unsafe {
+            let handle = CreateMutexW(None, true, PCWSTR(name.as_ptr())).ok()?;
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                let _ = CloseHandle(handle);
+                return None;
+            }
+            Some(Self { handle })
+        }
+    }
+}
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if !self.handle.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
+/// Top-most frameless DirectComposition host window (`WS_EX_NOREDIRECTIONBITMAP`).
+pub struct WindowHost {
+    hwnd: HWND,
+    monitor: MonitorGeometry,
+    canvas_w_dip: f32,
+    canvas_h_dip: f32,
+    top_margin_dip: f32,
+    screen_x: i32,
+    screen_y: i32,
+    px_w: u32,
+    px_h: u32,
+    last_region: (i32, i32, i32, i32, i32),
+    outside_hook: Option<HHOOK>,
+}
+
+impl WindowHost {
+    pub fn create(
+        canvas_w_dip: f32,
+        canvas_h_dip: f32,
+        top_margin_dip: f32,
+    ) -> windows::core::Result<Self> {
+        unsafe {
+            let hinst: HINSTANCE = GetModuleHandleW(None)?.into();
+            let class_name: Vec<u16> = "GlintIslandHostClass\0".encode_utf16().collect();
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(wnd_proc),
+                hInstance: hinst,
+                hCursor: LoadCursorW(None, IDC_ARROW)?,
+                lpszClassName: PCWSTR(class_name.as_ptr()),
+                ..Default::default()
+            };
+            let _ = RegisterClassExW(&wc);
+
+            let monitor = primary_monitor_geometry(None);
+            CURRENT_SCALE.with(|s| *s.borrow_mut() = monitor.scale);
+            let px_w = monitor.dip_to_px(canvas_w_dip).max(64);
+            let px_h = monitor.dip_to_px(canvas_h_dip).max(32);
+            let screen_x = monitor.work_left + (monitor.work_width() - px_w) / 2;
+            let screen_y = monitor.work_top + monitor.dip_to_px(top_margin_dip);
+
+            let title: Vec<u16> = "Glint\0".encode_utf16().collect();
+            let hwnd = CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                PCWSTR(class_name.as_ptr()),
+                PCWSTR(title.as_ptr()),
+                WS_POPUP,
+                screen_x,
+                screen_y,
+                px_w,
+                px_h,
+                None,
+                None,
+                hinst,
+                None,
+            )?;
+
+            // Exclude Glint from DXGI Desktop Duplication so glass never refracts itself!
+            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+
+            Ok(Self {
+                hwnd,
+                monitor,
+                canvas_w_dip,
+                canvas_h_dip,
+                top_margin_dip,
+                screen_x,
+                screen_y,
+                px_w: px_w as u32,
+                px_h: px_h as u32,
+                last_region: (0, 0, 0, 0, 0),
+                outside_hook: None,
+            })
+        }
+    }
+
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
+    pub fn monitor(&self) -> MonitorGeometry {
+        self.monitor
+    }
+
+    pub fn screen_origin(&self) -> (i32, i32) {
+        (self.screen_x, self.screen_y)
+    }
+
+    pub fn pixel_size(&self) -> (u32, u32) {
+        (self.px_w, self.px_h)
+    }
+
+    pub fn refresh_monitor_placement(&mut self) -> bool {
+        let mon = primary_monitor_geometry(Some(self.hwnd));
+        CURRENT_SCALE.with(|s| *s.borrow_mut() = mon.scale);
+        let px_w = mon.dip_to_px(self.canvas_w_dip).max(64);
+        let px_h = mon.dip_to_px(self.canvas_h_dip).max(32);
+        let screen_x = mon.work_left + (mon.work_width() - px_w) / 2;
+        let screen_y = mon.work_top + mon.dip_to_px(self.top_margin_dip);
+        let size_changed = self.px_w != px_w as u32 || self.px_h != px_h as u32;
+        self.monitor = mon;
+        self.screen_x = screen_x;
+        self.screen_y = screen_y;
+        self.px_w = px_w as u32;
+        self.px_h = px_h as u32;
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                None,
+                screen_x,
+                screen_y,
+                px_w,
+                px_h,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            );
+        }
+        self.last_region = (0, 0, 0, 0, 0);
+        size_changed
+    }
+
+    /// Clips the hit-test and composition region tightly to the live island capsule so
+    /// clicks anywhere outside the visible island pass straight through to underlying apps!
+    pub fn update_hit_region(&mut self, left_dip: f32, top_dip: f32, w_dip: f32, h_dip: f32, radius_dip: f32) {
+        let s = self.monitor.scale;
+        let pad = (2.0 * s).ceil() as i32;
+        let l = ((left_dip * s).floor() as i32 - pad).max(0);
+        let t = ((top_dip * s).floor() as i32 - pad).max(0);
+        let r = (((left_dip + w_dip) * s).ceil() as i32 + pad).min(self.px_w as i32);
+        let b = (((top_dip + h_dip) * s).ceil() as i32 + pad).min(self.px_h as i32);
+        let rad = ((radius_dip * s * 2.0).round() as i32).max(2);
+        let key = (l, t, r, b, rad);
+        if key == self.last_region {
+            return;
+        }
+        self.last_region = key;
+        unsafe {
+            let rgn = CreateRoundRectRgn(l, t, r + 1, b + 1, rad, rad);
+            if !rgn.is_invalid() {
+                // Ownership of `rgn` transfers to Windows when SetWindowRgn succeeds
+                if SetWindowRgn(self.hwnd, rgn, false) == 0 {
+                    let _ = DeleteObject(rgn);
+                }
+            }
+        }
+    }
+
+    /// Installs a lightweight low-level mouse hook ONLY while the island is expanded
+    /// so clicking anywhere outside collapses it immediately, with zero cost when collapsed.
+    pub fn set_outside_click_watch(&mut self, active: bool) {
+        if active && self.outside_hook.is_none() {
+            OUTSIDE_HOOK_HWND.store(self.hwnd.0 as isize, Ordering::Release);
+            unsafe {
+                if let Ok(hook) = SetWindowsHookExW(WH_MOUSE_LL, Some(low_level_mouse_proc), None, 0) {
+                    self.outside_hook = Some(hook);
+                }
+            }
+        } else if !active {
+            if let Some(hook) = self.outside_hook.take() {
+                unsafe {
+                    let _ = UnhookWindowsHookEx(hook);
+                }
+            }
+            OUTSIDE_HOOK_HWND.store(0, Ordering::Release);
+        }
+    }
+
+    pub fn pump_events(&self, out: &mut Vec<PlatformEvent>) -> bool {
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == windows::Win32::UI::WindowsAndMessaging::WM_QUIT {
+                    out.push(PlatformEvent::Quit);
+                    return false;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        EVENT_QUEUE.with(|q| {
+            let mut q = q.borrow_mut();
+            while let Some(ev) = q.pop_front() {
+                out.push(ev);
+            }
+        });
+        true
+    }
+}
+
+impl Drop for WindowHost {
+    fn drop(&mut self) {
+        self.set_outside_click_watch(false);
+        if !self.hwnd.0.is_null() {
+            unsafe {
+                let _ = DestroyWindow(self.hwnd);
+            }
+        }
+    }
+}
+
+fn push_event(ev: PlatformEvent) {
+    EVENT_QUEUE.with(|q| q.borrow_mut().push_back(ev));
+}
+
+fn lparam_to_dip(lp: LPARAM) -> (f32, f32) {
+    let x = (lp.0 & 0xFFFF) as i16 as f32;
+    let y = ((lp.0 >> 16) & 0xFFFF) as i16 as f32;
+    let scale = CURRENT_SCALE.with(|s| *s.borrow());
+    (x / scale, y / scale)
+}
+
+unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_MOUSEMOVE => {
+            TRACKING_LEAVE.with(|t| {
+                if !*t.borrow() {
+                    *t.borrow_mut() = true;
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    unsafe {
+                        let _ = TrackMouseEvent(&mut tme);
+                    }
+                }
+            });
+            let (x_dip, y_dip) = lparam_to_dip(lparam);
+            push_event(PlatformEvent::MouseMove { x_dip, y_dip });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            TRACKING_LEAVE.with(|t| *t.borrow_mut() = false);
+            push_event(PlatformEvent::MouseLeave);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let (x_dip, y_dip) = lparam_to_dip(lparam);
+            push_event(PlatformEvent::LeftClick { x_dip, y_dip });
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            let (x_dip, y_dip) = lparam_to_dip(lparam);
+            push_event(PlatformEvent::RightClick { x_dip, y_dip });
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let wheel_delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
+            let steps = if wheel_delta > 0 { -1 } else if wheel_delta < 0 { 1 } else { 0 };
+            if steps != 0 {
+                push_event(PlatformEvent::MouseWheel { delta_steps: steps });
+            }
+            LRESULT(0)
+        }
+        WM_GLINT_OUTSIDE_CLICK => {
+            push_event(PlatformEvent::OutsideClick);
+            LRESULT(0)
+        }
+        WM_GLINT_DRAG_CHANGED => {
+            push_event(PlatformEvent::DragChanged(wparam.0 != 0));
+            LRESULT(0)
+        }
+        WM_GLINT_TRAY => {
+            let ev = lparam.0 as u32;
+            if ev == WM_LBUTTONUP {
+                push_event(PlatformEvent::TrayLeftClick);
+            } else if ev == WM_RBUTTONUP {
+                push_event(PlatformEvent::TrayRightClick);
+            }
+            LRESULT(0)
+        }
+        WM_DPICHANGED | WM_DISPLAYCHANGE => {
+            push_event(PlatformEvent::DpiOrDisplayChanged);
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            unsafe { PostQuitMessage(0) };
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[repr(C)]
+struct MsllHookStruct {
+    pt: POINT,
+    mouse_data: u32,
+    flags: u32,
+    time: u32,
+    extra_info: usize,
+}
+
+unsafe extern "system" fn low_level_mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 {
+        let m = wparam.0 as u32;
+        if m == WM_LBUTTONDOWN || m == WM_RBUTTONDOWN {
+            let raw = OUTSIDE_HOOK_HWND.load(Ordering::Acquire);
+            if raw != 0 {
+                let hwnd = HWND(raw as *mut _);
+                let info = unsafe { &*(lparam.0 as *const MsllHookStruct) };
+                let mut rc = RECT::default();
+                if unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok() {
+                    let pt = info.pt;
+                    if pt.x < rc.left || pt.x > rc.right || pt.y < rc.top || pt.y > rc.bottom {
+                        unsafe {
+                            let _ = PostMessageW(hwnd, WM_GLINT_OUTSIDE_CLICK, WPARAM(0), LPARAM(0));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}

@@ -1,0 +1,494 @@
+use glint_core::Color4;
+use glint_platform::GpuBackdropCapture;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D_POINT_2F, D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
+    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
+    ID2D1SolidColorBrush,
+};
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
+    ID3D11DeviceContext, ID3D11RenderTargetView, ID3D11Texture2D,
+};
+use windows::Win32::Graphics::DirectComposition::{
+    DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
+    IDWriteFactory, IDWriteTextFormat,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+};
+use windows::Win32::Graphics::Dxgi::{
+    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
+};
+use windows::core::{Interface, w};
+
+use crate::glass::{GlassDrawParams, GlassPipeline};
+
+#[derive(Debug, Clone, Copy)]
+pub enum TextStyle {
+    PillTitle,
+    TabLabel,
+    PageHeading,
+    Body,
+    Caption,
+}
+
+/// Complete native Windows 11 GPU renderer:
+/// D3D11 (HLSL Liquid Glass) + Direct2D/DirectWrite (Vector UI & crisp text) +
+/// DirectComposition (Premultiplied Alpha SwapChain) + DXGI GPU-to-GPU Backdrop Capture.
+pub struct RenderContext {
+    device: ID3D11Device,
+    d3d_ctx: ID3D11DeviceContext,
+    swap_chain: IDXGISwapChain1,
+    rtv: Option<ID3D11RenderTargetView>,
+
+    d2d_factory: ID2D1Factory1,
+    _d2d_device: ID2D1Device,
+    d2d_ctx: ID2D1DeviceContext,
+    d2d_target: Option<ID2D1Bitmap1>,
+    dwrite: IDWriteFactory,
+
+    _dcomp_device: IDCompositionDevice,
+    _dcomp_target: IDCompositionTarget,
+    _dcomp_visual: IDCompositionVisual,
+
+    glass: GlassPipeline,
+    backdrop: GpuBackdropCapture,
+    brush_cache: ID2D1SolidColorBrush,
+
+    fmt_pill: IDWriteTextFormat,
+    fmt_tab: IDWriteTextFormat,
+    fmt_heading: IDWriteTextFormat,
+    fmt_body: IDWriteTextFormat,
+    fmt_caption: IDWriteTextFormat,
+
+    width_px: u32,
+    height_px: u32,
+    dpi: f32,
+}
+
+impl RenderContext {
+    pub fn new(hwnd: HWND, width_px: u32, height_px: u32, dpi: u32) -> windows::core::Result<Self> {
+        unsafe {
+            let feature_levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
+            let mut device = None;
+            let mut d3d_ctx = None;
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                None,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&feature_levels),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut d3d_ctx),
+            )?;
+            let device = device.unwrap();
+            let d3d_ctx = d3d_ctx.unwrap();
+
+            let dxgi_device: IDXGIDevice = device.cast()?;
+            let dxgi_adapter = dxgi_device.GetAdapter()?;
+            let dxgi_factory: IDXGIFactory2 = dxgi_adapter.GetParent()?;
+
+            let w = width_px.max(64);
+            let h = height_px.max(32);
+            let sc_desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: w,
+                Height: h,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                Stereo: false.into(),
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                Scaling: DXGI_SCALING_STRETCH,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                Flags: 0,
+            };
+            let swap_chain = dxgi_factory.CreateSwapChainForComposition(&device, &sc_desc, None)?;
+
+            // Direct2D + DirectWrite bound to the same DXGI device
+            let d2d_factory: ID2D1Factory1 =
+                D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let d2d_device = d2d_factory.CreateDevice(&dxgi_device)?;
+            let d2d_ctx = d2d_device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            d2d_ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            d2d_ctx.SetDpi(dpi as f32, dpi as f32);
+
+            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+
+            // DirectComposition visual tree targeting HWND
+            let dcomp_device: IDCompositionDevice = DCompositionCreateDevice(&dxgi_device)?;
+            let dcomp_target = dcomp_device.CreateTargetForHwnd(hwnd, true)?;
+            let dcomp_visual = dcomp_device.CreateVisual()?;
+            dcomp_visual.SetContent(&swap_chain)?;
+            dcomp_target.SetRoot(&dcomp_visual)?;
+            dcomp_device.Commit()?;
+
+            let glass = GlassPipeline::new(&device)?;
+            let backdrop = GpuBackdropCapture::new(&device, w, h);
+            let brush_cache = d2d_ctx.CreateSolidColorBrush(
+                &D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 1.0,
+                },
+                None,
+            )?;
+
+            let fmt_pill = make_text_format(&dwrite, 12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?;
+            let fmt_tab = make_text_format(&dwrite, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, true)?;
+            let fmt_heading = make_text_format(&dwrite, 16.0, DWRITE_FONT_WEIGHT_BOLD, false)?;
+            let fmt_body = make_text_format(&dwrite, 12.5, DWRITE_FONT_WEIGHT_NORMAL, false)?;
+            let fmt_caption = make_text_format(&dwrite, 11.0, DWRITE_FONT_WEIGHT_NORMAL, false)?;
+
+            let mut me = Self {
+                device,
+                d3d_ctx,
+                swap_chain,
+                rtv: None,
+                d2d_factory,
+                _d2d_device: d2d_device,
+                d2d_ctx,
+                d2d_target: None,
+                dwrite,
+                _dcomp_device: dcomp_device,
+                _dcomp_target: dcomp_target,
+                _dcomp_visual: dcomp_visual,
+                glass,
+                backdrop,
+                brush_cache,
+                fmt_pill,
+                fmt_tab,
+                fmt_heading,
+                fmt_body,
+                fmt_caption,
+                width_px: w,
+                height_px: h,
+                dpi: dpi as f32,
+            };
+            me.bind_back_buffer()?;
+            Ok(me)
+        }
+    }
+
+    pub fn resize(&mut self, width_px: u32, height_px: u32, dpi: u32) -> windows::core::Result<()> {
+        let w = width_px.max(64);
+        let h = height_px.max(32);
+        self.dpi = dpi as f32;
+        unsafe {
+            self.d2d_ctx.SetDpi(self.dpi, self.dpi);
+        }
+        if self.width_px == w && self.height_px == h {
+            return Ok(());
+        }
+        self.width_px = w;
+        self.height_px = h;
+        self.rtv = None;
+        self.d2d_target = None;
+        unsafe {
+            self.d2d_ctx.SetTarget(None);
+            self.d3d_ctx.Flush();
+            self.swap_chain.ResizeBuffers(
+                2,
+                w,
+                h,
+                DXGI_FORMAT_B8G8R8A8_UNORM,
+                windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG(0),
+            )?;
+        }
+        self.bind_back_buffer()?;
+        let _ = self.backdrop.ensure_texture(&self.device, w, h);
+        Ok(())
+    }
+
+    fn bind_back_buffer(&mut self) -> windows::core::Result<()> {
+        unsafe {
+            let back_tex: ID3D11Texture2D = self.swap_chain.GetBuffer(0)?;
+            let mut rtv = None;
+            self.device
+                .CreateRenderTargetView(&back_tex, None, Some(&mut rtv))?;
+            self.rtv = rtv;
+
+            let surface: IDXGISurface = self.swap_chain.GetBuffer(0)?;
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: self.dpi,
+                dpiY: self.dpi,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                ..Default::default()
+            };
+            let target = self
+                .d2d_ctx
+                .CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
+            self.d2d_ctx.SetTarget(&target);
+            self.d2d_target = Some(target);
+            Ok(())
+        }
+    }
+
+    /// Non-blocking GPU-to-GPU desktop backdrop capture refresh.
+    pub fn refresh_backdrop(&mut self, screen_x: i32, screen_y: i32, active: bool) -> bool {
+        if !active {
+            return false;
+        }
+        self.backdrop.refresh_region(
+            &self.device,
+            &self.d3d_ctx,
+            screen_x,
+            screen_y,
+            self.width_px,
+            self.height_px,
+        )
+    }
+
+    pub fn has_live_backdrop(&self) -> bool {
+        self.backdrop.has_valid_frame()
+    }
+
+    pub fn invalidate_backdrop(&mut self) {
+        self.backdrop.invalidate();
+    }
+
+    pub fn render_frame<F>(&mut self, glass_params: &GlassDrawParams, draw_ui: F)
+    where
+        F: FnOnce(&ID2D1Factory1, &ID2D1DeviceContext, &mut UiPainter<'_>),
+    {
+        if let Some(rtv) = self.rtv.as_ref() {
+            let srv = if glass_params.is_glass && glass_params.refraction_mix > 0.005 {
+                self.backdrop.srv()
+            } else {
+                None
+            };
+            self.glass.draw(&self.d3d_ctx, rtv, srv, glass_params);
+        }
+
+        unsafe {
+            self.d2d_ctx.BeginDraw();
+            let mut painter = UiPainter {
+                d2d: &self.d2d_ctx,
+                brush: &self.brush_cache,
+                fmt_pill: &self.fmt_pill,
+                fmt_tab: &self.fmt_tab,
+                fmt_heading: &self.fmt_heading,
+                fmt_body: &self.fmt_body,
+                fmt_caption: &self.fmt_caption,
+            };
+            draw_ui(&self.d2d_factory, &self.d2d_ctx, &mut painter);
+            let _ = self.d2d_ctx.EndDraw(None, None);
+            let _ = self.swap_chain.Present(
+                1,
+                windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0),
+            );
+        }
+    }
+}
+
+pub struct UiPainter<'a> {
+    d2d: &'a ID2D1DeviceContext,
+    brush: &'a ID2D1SolidColorBrush,
+    fmt_pill: &'a IDWriteTextFormat,
+    fmt_tab: &'a IDWriteTextFormat,
+    fmt_heading: &'a IDWriteTextFormat,
+    fmt_body: &'a IDWriteTextFormat,
+    fmt_caption: &'a IDWriteTextFormat,
+}
+
+impl<'a> UiPainter<'a> {
+    fn set_color(&mut self, c: Color4) {
+        unsafe {
+            self.brush.SetColor(&D2D1_COLOR_F {
+                r: c.r,
+                g: c.g,
+                b: c.b,
+                a: c.a,
+            });
+        }
+    }
+
+    pub fn fill_round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: Color4) {
+        if color.a <= 0.001 || w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        self.set_color(color);
+        let rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            },
+            radiusX: r,
+            radiusY: r,
+        };
+        unsafe {
+            self.d2d.FillRoundedRectangle(&rr, self.brush);
+        }
+    }
+
+    pub fn stroke_round_rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+        stroke_w: f32,
+        color: Color4,
+    ) {
+        if color.a <= 0.001 || w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        self.set_color(color);
+        let rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            },
+            radiusX: r,
+            radiusY: r,
+        };
+        unsafe {
+            self.d2d
+                .DrawRoundedRectangle(&rr, self.brush, stroke_w, None);
+        }
+    }
+
+    pub fn fill_circle(&mut self, cx: f32, cy: f32, r: f32, color: Color4) {
+        if color.a <= 0.001 || r <= 0.0 {
+            return;
+        }
+        self.set_color(color);
+        let ell = windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+            point: D2D_POINT_2F { x: cx, y: cy },
+            radiusX: r,
+            radiusY: r,
+        };
+        unsafe {
+            self.d2d.FillEllipse(&ell, self.brush);
+        }
+    }
+
+    pub fn draw_text(
+        &mut self,
+        text: &str,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        style: TextStyle,
+        color: Color4,
+    ) {
+        if color.a <= 0.001 || text.is_empty() {
+            return;
+        }
+        self.set_color(color);
+        let fmt = match style {
+            TextStyle::PillTitle => self.fmt_pill,
+            TextStyle::TabLabel => self.fmt_tab,
+            TextStyle::PageHeading => self.fmt_heading,
+            TextStyle::Body => self.fmt_body,
+            TextStyle::Caption => self.fmt_caption,
+        };
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let rect = D2D_RECT_F {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        unsafe {
+            self.d2d.DrawText(
+                &wide,
+                fmt,
+                &rect,
+                self.brush,
+                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+    }
+
+    pub fn push_clip(&self, x: f32, y: f32, w: f32, h: f32) {
+        let rect = D2D_RECT_F {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        unsafe {
+            self.d2d.PushAxisAlignedClip(
+                &rect,
+                windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            );
+        }
+    }
+
+    pub fn pop_clip(&self) {
+        unsafe {
+            self.d2d.PopAxisAlignedClip();
+        }
+    }
+}
+
+fn make_text_format(
+    dwrite: &IDWriteFactory,
+    size: f32,
+    weight: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT,
+    center_h: bool,
+) -> windows::core::Result<IDWriteTextFormat> {
+    unsafe {
+        let fmt = dwrite.CreateTextFormat(
+            w!("Microsoft YaHei UI"),
+            None,
+            weight,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            size,
+            w!("zh-CN"),
+        )?;
+        let _ = fmt.SetTextAlignment(if center_h {
+            DWRITE_TEXT_ALIGNMENT_CENTER
+        } else {
+            DWRITE_TEXT_ALIGNMENT_LEADING
+        });
+        let _ = fmt.SetParagraphAlignment(if center_h {
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER
+        } else {
+            DWRITE_PARAGRAPH_ALIGNMENT_NEAR
+        });
+        let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        Ok(fmt)
+    }
+}
+
+impl RenderContext {
+    pub fn dwrite_factory(&self) -> &IDWriteFactory {
+        &self.dwrite
+    }
+}

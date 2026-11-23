@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/glint-core",
+    "crates/glint-platform",
+    "crates/glint-render",
+    "crates/glint-ui",
+    "crates/glint-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["Glint Contributors"]
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows = "0.58"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
