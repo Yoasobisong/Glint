@@ -5,12 +5,12 @@ use std::time::{Duration, Instant};
 
 use glint_core::{
     AgentSnapshot, AppSnapshot, GlintConfig, IslandState, MonitorDetailKind, PageKind, ProcessSort,
-    StagedFile, UsageSnapshot, scan_local_agents, scan_local_usage,
+    StagedFile, UsageSnapshot, scan_local_agents_with_config, scan_local_usage_with_config,
 };
 use glint_platform::{
     AudioBackend, ClipboardHistory, DragWatcher, HOTKEY_ASSISTANT_QUICK, HOTKEY_TOGGLE_ISLAND,
     HardwareMonitor, LocalSendDiscovery, PlatformEvent, SettingsWindow, SingleInstanceGuard,
-    SystemControls, TrayAction, TrayIcon, WindowHost, enable_per_monitor_dpi,
+    SystemControls, TrayAction, TrayIcon, WindowHost, activate_agent_window, enable_per_monitor_dpi,
     is_foreground_fullscreen, local_clock_hhmm, local_clock_hhmmss, register_global_hotkeys,
     trim_working_set, unregister_global_hotkeys, write_clipboard_text,
 };
@@ -67,20 +67,32 @@ fn main() {
 fn spawn_bg_scan(
     agents_slot: Arc<Mutex<Option<AgentSnapshot>>>,
     usage_slot: Arc<Mutex<Option<UsageSnapshot>>>,
+    cfg: GlintConfig,
     scan_usage: bool,
 ) {
     std::thread::spawn(move || {
-        let agents = scan_local_agents();
+        let agents = scan_local_agents_with_config(&cfg);
         if let Ok(mut g) = agents_slot.lock() {
             *g = Some(agents);
         }
         if scan_usage {
-            let usage = scan_local_usage();
+            let usage = scan_local_usage_with_config(&cfg);
             if let Ok(mut g) = usage_slot.lock() {
                 *g = Some(usage);
             }
         }
     });
+}
+
+fn page_from_default_idx(idx: u8) -> PageKind {
+    match idx {
+        1 => PageKind::Monitor,
+        2 => PageKind::Hub,
+        3 => PageKind::Usage,
+        4 => PageKind::Agents,
+        5 => PageKind::Assistant,
+        _ => PageKind::Controls,
+    }
 }
 
 fn refresh_controls_snapshot(
@@ -125,20 +137,29 @@ fn run_app() -> windows::core::Result<()> {
         config.music_page_enabled,
     );
     state.hover_to_expand = config.hover_to_expand;
-    state.notch_mode = config.notch_mode;
+    state.apply_compact_style(config.compact_style, config.collapsed_width_dip);
+    state.switch_page(page_from_default_idx(config.default_page_idx), false);
 
     let mut ui = UiViewState::default();
+    if config.monitor_default_sort_mem {
+        ui.process_sort = ProcessSort::Memory;
+    }
     let mut settings_win: Option<SettingsWindow> = None;
 
     let mut audio_backend = AudioBackend::new();
     let mut controls_backend = SystemControls::default();
     let mut monitor_backend = HardwareMonitor::new();
     let mut clipboard_backend = ClipboardHistory::default();
+    let shelf_path = GlintConfig::shelf_path();
+    let restored_files = clipboard_backend.load_from_disk(&shelf_path);
     let mut localsend_backend = LocalSendDiscovery::default();
+    if config.localsend_auto_start {
+        localsend_backend.set_active(true);
+    }
 
     let agents_bg: Arc<Mutex<Option<AgentSnapshot>>> = Arc::new(Mutex::new(None));
     let usage_bg: Arc<Mutex<Option<UsageSnapshot>>> = Arc::new(Mutex::new(None));
-    spawn_bg_scan(Arc::clone(&agents_bg), Arc::clone(&usage_bg), true);
+    spawn_bg_scan(Arc::clone(&agents_bg), Arc::clone(&usage_bg), config.clone(), true);
 
     let mut data = AppSnapshot {
         clock_hhmm: local_clock_hhmm(),
@@ -146,6 +167,9 @@ fn run_app() -> windows::core::Result<()> {
         monitor: monitor_backend.sample(false),
         ..Default::default()
     };
+    data.hub.clips = clipboard_backend.items().to_vec();
+    data.hub.files = restored_files;
+    data.hub.localsend_active = localsend_backend.is_active();
     refresh_controls_snapshot(&mut audio_backend, &mut controls_backend, &mut data);
     data.hub.localsend_alias = localsend_backend.alias().to_string();
     data.hub.localsend_port = localsend_backend.port();
@@ -184,6 +208,7 @@ fn run_app() -> windows::core::Result<()> {
                                 &mut ui,
                                 &mut config,
                                 &config_path,
+                                &shelf_path,
                                 &mut host,
                                 &mut audio_backend,
                                 &mut controls_backend,
@@ -197,7 +222,7 @@ fn run_app() -> windows::core::Result<()> {
                             dirty = true;
                         }
                     } else {
-                        let over = hit_test_point(&state, &data, x_dip, y_dip);
+                        let over = hit_test_point(&state, &data, &config, x_dip, y_dip);
                         if state.hovered != over {
                             state.set_hovered(over);
                             dirty = true;
@@ -216,7 +241,7 @@ fn run_app() -> windows::core::Result<()> {
                 }
                 PlatformEvent::LeftDown { x_dip, y_dip } => {
                     if state.expanded && state.current_page == PageKind::Controls {
-                        let (act, slider) = hit_test_click(&state, &data, &ui, x_dip, y_dip);
+                        let (act, slider) = hit_test_click(&state, &data, &config, &ui, x_dip, y_dip);
                         if slider.is_some() {
                             ui.dragging_slider = slider;
                             apply_action(
@@ -225,6 +250,7 @@ fn run_app() -> windows::core::Result<()> {
                                 &mut ui,
                                 &mut config,
                                 &config_path,
+                                &shelf_path,
                                 &mut host,
                                 &mut audio_backend,
                                 &mut controls_backend,
@@ -243,7 +269,7 @@ fn run_app() -> windows::core::Result<()> {
                     if ui.dragging_slider.take().is_some() {
                         dirty = true;
                     } else {
-                        let (act, _) = hit_test_click(&state, &data, &ui, x_dip, y_dip);
+                        let (act, _) = hit_test_click(&state, &data, &config, &ui, x_dip, y_dip);
                         if act != UiAction::None {
                             apply_action(
                                 act,
@@ -251,6 +277,7 @@ fn run_app() -> windows::core::Result<()> {
                                 &mut ui,
                                 &mut config,
                                 &config_path,
+                                &shelf_path,
                                 &mut host,
                                 &mut audio_backend,
                                 &mut controls_backend,
@@ -315,7 +342,7 @@ fn run_app() -> windows::core::Result<()> {
                     dirty = true;
                 }
                 PlatformEvent::MouseWheel { delta_steps } => {
-                    handle_wheel(&mut state, &data, &mut ui, delta_steps);
+                    handle_wheel(&mut state, &data, &config, &mut ui, delta_steps);
                     dirty = true;
                 }
                 PlatformEvent::DroppedFiles(paths) => {
@@ -335,6 +362,7 @@ fn run_app() -> windows::core::Result<()> {
                         );
                     }
                     data.hub.files.truncate(24);
+                    clipboard_backend.save_to_disk(&shelf_path, &data.hub.files);
                     state.set_expanded(true);
                     state.switch_page(PageKind::Hub, false);
                     dirty = true;
@@ -390,10 +418,20 @@ fn run_app() -> windows::core::Result<()> {
                     state.theme = config.theme;
                     state.expanded_refraction = config.expanded_refraction;
                     state.hover_to_expand = config.hover_to_expand;
-                    state.notch_mode = config.notch_mode;
+                    state.apply_compact_style(config.compact_style, config.collapsed_width_dip);
                     state.set_music_page_enabled(config.music_page_enabled);
+                    ui.process_sort = if config.monitor_default_sort_mem {
+                        ProcessSort::Memory
+                    } else {
+                        ProcessSort::Cpu
+                    };
+                    if config.localsend_auto_start && !localsend_backend.is_active() {
+                        localsend_backend.set_active(true);
+                        data.hub.localsend_active = true;
+                    }
                     host.set_top_margin(config.effective_top_margin());
                     renderer.invalidate_backdrop();
+                    spawn_bg_scan(Arc::clone(&agents_bg), Arc::clone(&usage_bg), config.clone(), true);
                     dirty = true;
                 }
                 PlatformEvent::SettingsClosed => {
@@ -444,7 +482,11 @@ fn run_app() -> windows::core::Result<()> {
             let adt = now.duration_since(last_audio_poll).as_secs_f32();
             last_audio_poll = now;
             let snap = audio_backend.sample(adt);
-            state.set_live_audio(snap.sound_active, snap.levels);
+            if config.audio_wave_enabled {
+                state.set_live_audio(snap.sound_active, snap.levels);
+            } else {
+                state.set_live_audio(false, [0.0; 6]);
+            }
             data.audio = snap;
         }
 
@@ -458,8 +500,11 @@ fn run_app() -> windows::core::Result<()> {
                 data.clock_hhmmss = clock_sec;
                 dirty = true;
             }
-            if clipboard_backend.poll(&data.clock_hhmm) {
+            if config.clipboard_record
+                && clipboard_backend.poll_with_limit(&data.clock_hhmm, config.clipboard_max_items)
+            {
                 data.hub.clips = clipboard_backend.items().to_vec();
+                clipboard_backend.save_to_disk(&shelf_path, &data.hub.files);
                 dirty = true;
             }
             localsend_backend.poll();
@@ -509,7 +554,7 @@ fn run_app() -> windows::core::Result<()> {
         if now.duration_since(last_5s_poll) >= Duration::from_secs(5) {
             last_5s_poll = now;
             let scan_usage = state.expanded && state.current_page == PageKind::Usage;
-            spawn_bg_scan(Arc::clone(&agents_bg), Arc::clone(&usage_bg), scan_usage);
+            spawn_bg_scan(Arc::clone(&agents_bg), Arc::clone(&usage_bg), config.clone(), scan_usage);
         }
 
         if let Ok(mut guard) = agents_bg.try_lock() {
@@ -548,7 +593,11 @@ fn run_app() -> windows::core::Result<()> {
 
         if dirty && !hidden_for_fullscreen {
             dirty = false;
-            let active_orbs = data.agents.active_count();
+            let active_orbs = if !config.agent_show_orbs || (state.expanded && !config.agent_expanded_vertical_orbs) {
+                0
+            } else {
+                data.agents.active_count()
+            };
             let layout = compute_layout(&state, active_orbs);
             if let Some((ox, oy)) = host.update_hit_region(
                 layout.hit_bounds.x,
@@ -566,7 +615,7 @@ fn run_app() -> windows::core::Result<()> {
             let pal = state.theme.palette();
             let m = state.metrics();
             let t_now = start_time.elapsed().as_secs_f32();
-            let orb_uniforms = compute_orb_uniforms(&state, &data, s, t_now);
+            let orb_uniforms = compute_orb_uniforms(&state, &data, &config, s, t_now);
 
             let glass_params = GlassDrawParams {
                 canvas_w_px: cw as f32,
@@ -594,7 +643,7 @@ fn run_app() -> windows::core::Result<()> {
 
             let wave_color = config.wave_color();
             let _ = renderer.render_frame(&glass_params, |factory, d2d, painter| {
-                draw_island_ui(factory, d2d, painter, &state, &data, &ui, wave_color, t_now);
+                draw_island_ui(factory, d2d, painter, &state, &data, &config, &ui, wave_color, t_now);
             });
         }
 
@@ -628,6 +677,7 @@ fn apply_action(
     ui: &mut UiViewState,
     config: &mut GlintConfig,
     config_path: &std::path::Path,
+    shelf_path: &std::path::Path,
     host: &mut WindowHost,
     audio: &mut AudioBackend,
     controls: &mut SystemControls,
@@ -641,14 +691,16 @@ fn apply_action(
     match act {
         UiAction::None => {}
         UiAction::ExpandFromPill { u, v } => {
-            state.trigger_click_ripple(u, v);
+            if config.click_ripples_enabled {
+                state.trigger_click_ripple(u, v);
+            }
             state.set_expanded(true);
             refresh_controls_snapshot(audio, controls, data);
         }
         UiAction::SwitchPage(page) => {
             state.switch_page(page, false);
             if page == PageKind::Usage {
-                spawn_bg_scan(Arc::clone(agents_bg), Arc::clone(usage_bg), true);
+                spawn_bg_scan(Arc::clone(agents_bg), Arc::clone(usage_bg), config.clone(), true);
             }
         }
         UiAction::OpenAgentsFromOrb => {
@@ -665,14 +717,16 @@ fn apply_action(
             }
         }
         UiAction::RefreshAll => {
-            spawn_bg_scan(Arc::clone(agents_bg), Arc::clone(usage_bg), true);
+            spawn_bg_scan(Arc::clone(agents_bg), Arc::clone(usage_bg), config.clone(), true);
             refresh_controls_snapshot(audio, controls, data);
         }
         UiAction::Collapse => {
             state.set_expanded(false);
         }
         UiAction::RippleOnly { u, v } => {
-            state.trigger_click_ripple(u, v);
+            if config.click_ripples_enabled {
+                state.trigger_click_ripple(u, v);
+            }
         }
 
         // Control Center
@@ -681,7 +735,7 @@ fn apply_action(
             refresh_controls_snapshot(audio, controls, data);
         }
         UiAction::ToggleKeepAwake => {
-            controls.toggle_keep_awake();
+            controls.toggle_keep_awake_for(config.keep_awake_minutes);
             refresh_controls_snapshot(audio, controls, data);
         }
         UiAction::ToggleMicMute => {
@@ -782,21 +836,31 @@ fn apply_action(
         // Transfer Hub
         UiAction::SetClipTab(fav_only) => {
             ui.clip_favorites_only = fav_only;
+            ui.clip_detail_idx = None;
             ui.clip_scroll = 0;
+        }
+        UiAction::SelectClipDetail(idx) => {
+            ui.clip_detail_idx = idx;
         }
         UiAction::ToggleHubSearch => {
             ui.hub_searching = !ui.hub_searching;
             if !ui.hub_searching {
                 ui.hub_query.clear();
             }
+            ui.clip_detail_idx = None;
             ui.clip_scroll = 0;
         }
         UiAction::PasteClip(idx) => {
             if let Some(id) = data.hub.clips.get(idx).map(|c| c.id) {
-                if clipboard.paste_back(idx) {
+                let ok = if config.clipboard_auto_paste {
+                    clipboard.paste_back(idx)
+                } else {
+                    clipboard.copy_back(idx)
+                };
+                if ok {
                     ui.copied_clip_id = Some(id);
                     ui.copied_toast_sec = 1.6;
-                    ui.show_toast("已粘贴");
+                    ui.show_toast(if config.clipboard_auto_paste { "已粘贴" } else { "已复制" });
                 }
             }
         }
@@ -805,22 +869,28 @@ fn apply_action(
                 if clipboard.copy_back(idx) {
                     ui.copied_clip_id = Some(id);
                     ui.copied_toast_sec = 1.6;
+                    ui.show_toast("已复制");
                 }
             }
         }
         UiAction::PinClip(idx) => {
             if clipboard.toggle_pin(idx) {
                 data.hub.clips = clipboard.items().to_vec();
+                clipboard.save_to_disk(shelf_path, &data.hub.files);
             }
         }
         UiAction::DeleteClip(idx) => {
             if clipboard.remove(idx) {
                 data.hub.clips = clipboard.items().to_vec();
+                ui.clip_detail_idx = None;
+                clipboard.save_to_disk(shelf_path, &data.hub.files);
             }
         }
         UiAction::ClearClips => {
             clipboard.clear();
             data.hub.clips = clipboard.items().to_vec();
+            ui.clip_detail_idx = None;
+            clipboard.save_to_disk(shelf_path, &data.hub.files);
         }
         UiAction::ToggleLocalSend => {
             let next = !localsend.is_active();
@@ -836,11 +906,16 @@ fn apply_action(
         UiAction::RemoveStagedFile(idx) => {
             if idx < data.hub.files.len() {
                 data.hub.files.remove(idx);
+                clipboard.save_to_disk(shelf_path, &data.hub.files);
             }
         }
         UiAction::SendFileToPeer(idx) => {
             if let Some(f) = data.hub.files.get(idx) {
-                ui.show_toast(format!("已准备发送 {}", f.name));
+                if localsend.send_file_to_first_peer(f.path.clone()) {
+                    ui.show_toast(format!("正在发送 {}", f.name));
+                } else {
+                    ui.show_toast("未发现局域网 LocalSend 设备");
+                }
             }
         }
 
@@ -874,11 +949,30 @@ fn apply_action(
         UiAction::AgentNextPage => {
             ui.agent_recent_page = ui.agent_recent_page.saturating_add(1);
         }
+        UiAction::ActivateAgentWindow(idx) => {
+            if let Some(s) = data.agents.sessions.get(idx) {
+                if activate_agent_window(s.provider, &s.directory) {
+                    state.set_expanded(false);
+                } else {
+                    let cmd = if !s.resume_command.is_empty() {
+                        s.resume_command.clone()
+                    } else {
+                        format!("{} · {}", s.provider.name(), s.title)
+                    };
+                    write_clipboard_text(&cmd);
+                    ui.show_toast("未找到窗口，已复制恢复命令");
+                }
+            }
+        }
         UiAction::CopyAgentResume(idx) => {
             if let Some(s) = data.agents.sessions.get(idx) {
-                let cmd = format!("{} · {}", s.provider.name(), s.title);
+                let cmd = if !s.resume_command.is_empty() {
+                    s.resume_command.clone()
+                } else {
+                    format!("{} · {}", s.provider.name(), s.title)
+                };
                 write_clipboard_text(&cmd);
-                ui.show_toast("已复制会话信息");
+                ui.show_toast("已复制恢复命令");
             }
         }
 

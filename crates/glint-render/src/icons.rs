@@ -53,6 +53,10 @@ pub enum IconKind {
     PowerGauge,
     ExpandArrows,
     VolumeMuted,
+    ProviderCodex,
+    ProviderClaude,
+    ProviderAntigravity,
+    ChevronRight,
 }
 
 /// Renders BrimDeck's exact 24x24 vector icon family with 1.8-unit rounded strokes
@@ -568,6 +572,41 @@ impl IconPainter {
                 );
                 line((16.0, 9.0), (21.0, 15.0));
                 line((21.0, 9.0), (16.0, 15.0));
+            }
+            IconKind::ProviderCodex => {
+                poly(&[(9.5, 6.5), (4.0, 12.0), (9.5, 17.5)], false);
+                poly(&[(14.5, 6.5), (20.0, 12.0), (14.5, 17.5)], false);
+            }
+            IconKind::ProviderClaude => {
+                for deg in [0.0_f32, 60.0, 120.0] {
+                    let rad = deg.to_radians();
+                    let (c, sn) = (rad.cos(), rad.sin());
+                    line(
+                        (12.0 - c * 7.5, 12.0 - sn * 7.5),
+                        (12.0 + c * 7.5, 12.0 + sn * 7.5),
+                    );
+                }
+            }
+            IconKind::ProviderAntigravity => {
+                let ring = D2D1_ELLIPSE {
+                    point: p(12.0, 12.5),
+                    radiusX: 7.0 * s,
+                    radiusY: 5.2 * s,
+                };
+                unsafe {
+                    d2d.DrawEllipse(&ring, brush, sw, &self.stroke);
+                }
+                let sat = D2D1_ELLIPSE {
+                    point: p(17.5, 7.5),
+                    radiusX: 1.9 * s,
+                    radiusY: 1.9 * s,
+                };
+                unsafe {
+                    d2d.FillEllipse(&sat, brush);
+                }
+            }
+            IconKind::ChevronRight => {
+                poly(&[(9.5, 6.0), (15.5, 12.0), (9.5, 18.0)], false);
             }
         }
     }

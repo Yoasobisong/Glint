@@ -1,24 +1,80 @@
-use glint_core::{Color4, MonitorDetailKind, MonitorSnapshot, ProcessSort, ThemePalette};
+use glint_core::{
+    Color4, MonitorDetailKind, MonitorPaletteKind, MonitorSnapshot, ProcessSort, ThemePalette,
+};
 use glint_render::{IconKind, TextStyle, UiPainter};
 
 use crate::state::{RectDip, UiAction, UiViewState};
 
-// BrimDeck Ocean palette (docs/design/monitor-redesign-v1.html)
-const COL_CPU: u32 = 0x5B9BFF;
-const COL_EFF: u32 = 0x45D1BD;
-const COL_MEM: u32 = 0x45D1BD;
-const COL_GPU: u32 = 0xB294FF;
-const COL_DOWN: u32 = 0x5B9BFF;
-const COL_UP: u32 = 0x45D1BD;
-const COL_DISK: u32 = 0x45D1BD;
+#[derive(Clone, Copy)]
+struct MonitorColors {
+    cpu: Color4,
+    eff: Color4,
+    mem: Color4,
+    gpu: Color4,
+    down: Color4,
+    up: Color4,
+    disk: Color4,
+}
 
-fn kind_color(kind: MonitorDetailKind) -> Color4 {
-    match kind {
-        MonitorDetailKind::Cpu => Color4::from_hex(COL_CPU, 1.0),
-        MonitorDetailKind::Gpu => Color4::from_hex(COL_GPU, 1.0),
-        MonitorDetailKind::Memory => Color4::from_hex(COL_MEM, 1.0),
-        MonitorDetailKind::Network => Color4::from_hex(COL_DOWN, 1.0),
-        MonitorDetailKind::Disk => Color4::from_hex(COL_DISK, 1.0),
+impl MonitorColors {
+    fn from_kind(kind: MonitorPaletteKind, palette: &ThemePalette) -> Self {
+        match kind {
+            MonitorPaletteKind::Ocean => Self {
+                cpu: Color4::from_hex(0x5B9BFF, 1.0),
+                eff: Color4::from_hex(0x45D1BD, 1.0),
+                mem: Color4::from_hex(0x45D1BD, 1.0),
+                gpu: Color4::from_hex(0xB294FF, 1.0),
+                down: Color4::from_hex(0x5B9BFF, 1.0),
+                up: Color4::from_hex(0x45D1BD, 1.0),
+                disk: Color4::from_hex(0x45D1BD, 1.0),
+            },
+            MonitorPaletteKind::Forest => Self {
+                cpu: Color4::from_hex(0x34D399, 1.0),
+                eff: Color4::from_hex(0x6EE7B7, 1.0),
+                mem: Color4::from_hex(0x2DD4BF, 1.0),
+                gpu: Color4::from_hex(0xA3E635, 1.0),
+                down: Color4::from_hex(0x34D399, 1.0),
+                up: Color4::from_hex(0x60A5FA, 1.0),
+                disk: Color4::from_hex(0x2DD4BF, 1.0),
+            },
+            MonitorPaletteKind::Amber => Self {
+                cpu: Color4::from_hex(0xF59E0B, 1.0),
+                eff: Color4::from_hex(0xFB923C, 1.0),
+                mem: Color4::from_hex(0xFBBF24, 1.0),
+                gpu: Color4::from_hex(0xF472B6, 1.0),
+                down: Color4::from_hex(0xF59E0B, 1.0),
+                up: Color4::from_hex(0xFB7185, 1.0),
+                disk: Color4::from_hex(0xFBBF24, 1.0),
+            },
+            MonitorPaletteKind::Theme => {
+                let a = palette.accent;
+                let soft = Color4::new(
+                    (a.r * 0.7 + 0.15).min(1.0),
+                    (a.g * 0.9 + 0.15).min(1.0),
+                    (a.b * 0.85 + 0.1).min(1.0),
+                    1.0,
+                );
+                Self {
+                    cpu: a,
+                    eff: soft,
+                    mem: soft,
+                    gpu: Color4::from_hex(0xB294FF, 1.0),
+                    down: a,
+                    up: soft,
+                    disk: a,
+                }
+            }
+        }
+    }
+
+    fn for_kind(self, kind: MonitorDetailKind) -> Color4 {
+        match kind {
+            MonitorDetailKind::Cpu => self.cpu,
+            MonitorDetailKind::Gpu => self.gpu,
+            MonitorDetailKind::Memory => self.mem,
+            MonitorDetailKind::Network => self.down,
+            MonitorDetailKind::Disk => self.disk,
+        }
     }
 }
 
@@ -62,15 +118,18 @@ pub fn draw(
     area: RectDip,
     snap: &MonitorSnapshot,
     palette: &ThemePalette,
+    mon_palette: MonitorPaletteKind,
+    show_processes: bool,
     ui: &UiViewState,
     is_glass: bool,
     is_light: bool,
     alpha: f32,
 ) {
+    let mc = MonitorColors::from_kind(mon_palette, palette);
     if let Some(detail) = ui.monitor_detail {
-        draw_detail(painter, area, detail, snap, palette, ui, is_glass, is_light, alpha);
+        draw_detail(painter, area, detail, snap, palette, mc, show_processes, ui, is_glass, is_light, alpha);
     } else {
-        draw_overview(painter, area, snap, palette, ui, is_glass, is_light, alpha);
+        draw_overview(painter, area, snap, palette, mc, show_processes, ui, is_glass, is_light, alpha);
     }
 }
 
@@ -80,6 +139,8 @@ fn draw_overview(
     area: RectDip,
     snap: &MonitorSnapshot,
     palette: &ThemePalette,
+    mc: MonitorColors,
+    show_processes: bool,
     ui: &UiViewState,
     is_glass: bool,
     is_light: bool,
@@ -87,7 +148,11 @@ fn draw_overview(
 ) {
     let gap = 8.0;
     let list_r = process_list_rect(area);
-    let left_w = list_r.x - area.x - 12.0;
+    let left_w = if show_processes {
+        list_r.x - area.x - 12.0
+    } else {
+        area.w
+    };
     let row_h = (area.h - gap * 2.0) / 3.0;
     let half_w = (left_w - gap) * 0.5;
 
@@ -114,7 +179,7 @@ fn draw_overview(
     for (kind, r) in tiles {
         let hovered = ui.hovered_pt.is_some_and(|(x, y)| r.contains(x, y));
         painter.draw_glass_tile(r.x, r.y, r.w, r.h, 12.0, is_glass, is_light, hovered, alpha);
-        let dot_col = kind_color(kind);
+        let dot_col = mc.for_kind(kind);
 
         match kind {
             MonitorDetailKind::Cpu => {
@@ -168,7 +233,7 @@ fn draw_overview(
                     for (i, &c) in snap.cpu_cores.iter().take(n).enumerate() {
                         let cx = r.x + 10.0 + i as f32 * (sw + sg);
                         let base = if n >= 8 && i >= half_n {
-                            Color4::from_hex(COL_EFF, 1.0)
+                            mc.eff
                         } else {
                             dot_col
                         };
@@ -327,7 +392,7 @@ fn draw_overview(
                     r.w - 80.0,
                     16.0,
                     TextStyle::CaptionRight,
-                    Color4::from_hex(COL_DOWN, alpha),
+                    mc.down.with_alpha(alpha),
                 );
                 painter.draw_text(
                     &format!("↑ {}", format_rate(snap.net_up_kbps)),
@@ -336,7 +401,7 @@ fn draw_overview(
                     r.w - 80.0,
                     15.0,
                     TextStyle::CaptionRight,
-                    Color4::from_hex(COL_UP, alpha),
+                    mc.up.with_alpha(alpha),
                 );
                 painter.draw_bipolar_chart(
                     r.x + 10.0,
@@ -345,8 +410,8 @@ fn draw_overview(
                     (r.h - 50.0).max(20.0),
                     &snap.net_down_history,
                     &snap.net_up_history,
-                    Color4::from_hex(COL_DOWN, alpha),
-                    Color4::from_hex(COL_UP, alpha),
+                    mc.down.with_alpha(alpha),
+                    mc.up.with_alpha(alpha),
                     palette.track.with_alpha(0.55 * alpha),
                 );
             }
@@ -414,7 +479,9 @@ fn draw_overview(
         }
     }
 
-    draw_process_list(painter, list_r, snap, palette, ui, is_glass, is_light, alpha);
+    if show_processes {
+        draw_process_list(painter, list_r, snap, palette, ui, is_glass, is_light, alpha);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -424,13 +491,19 @@ fn draw_detail(
     detail: MonitorDetailKind,
     snap: &MonitorSnapshot,
     palette: &ThemePalette,
+    mc: MonitorColors,
+    show_processes: bool,
     ui: &UiViewState,
     is_glass: bool,
     is_light: bool,
     alpha: f32,
 ) {
     let list_r = process_list_rect(area);
-    let left_w = list_r.x - area.x - 12.0;
+    let left_w = if show_processes {
+        list_r.x - area.x - 12.0
+    } else {
+        area.w
+    };
 
     // 104px live navigation rail (exact monitor-redesign-v1.html)
     let rail_w = 104.0;
@@ -457,7 +530,7 @@ fn draw_detail(
                 2.5,
                 rr.h * 0.52,
                 1.25,
-                kind_color(k).with_alpha(alpha),
+                mc.for_kind(k).with_alpha(alpha),
             );
         } else if hov {
             painter.fill_round_rect(
@@ -577,7 +650,7 @@ fn draw_detail(
                 TextStyle::Caption,
                 palette.text_muted.with_alpha(alpha),
             );
-            let chart_r = RectDip::new(card.x + 12.0, card.y + 36.0, card.w - 24.0, (card.h - 102.0).max(50.0));
+            let chart_r = RectDip::new(card.x + 12.0, card.y + 36.0, card.w - 24.0, (card.h - 118.0).max(50.0));
             draw_grid_lines(painter, chart_r, &["100%", "50%", "0%"], palette, alpha);
             painter.draw_sparkline(
                 chart_r.x,
@@ -585,7 +658,7 @@ fn draw_detail(
                 chart_r.w - 28.0,
                 chart_r.h,
                 &snap.cpu_history,
-                Color4::from_hex(COL_CPU, alpha),
+                mc.cpu.with_alpha(alpha),
                 0.18 * alpha,
                 1.8,
             );
@@ -594,16 +667,16 @@ fn draw_detail(
                 RectDip::new(chart_r.x, chart_r.y, chart_r.w - 28.0, chart_r.h),
                 &snap.cpu_history,
                 ui.hovered_pt,
-                Color4::from_hex(COL_CPU, 1.0),
+                mc.cpu,
                 |v| format!("{:.0}%", v * 100.0),
                 palette,
                 alpha,
             );
-            let cols_y = card.y + card.h - 52.0;
+            let cols_y = card.y + card.h - 50.0;
             painter.draw_text(
                 "各逻辑核心实时负载",
                 card.x + 12.0,
-                cols_y - 16.0,
+                cols_y - 18.0,
                 140.0,
                 14.0,
                 TextStyle::Micro,
@@ -613,9 +686,9 @@ fn draw_detail(
                 card.x + 12.0,
                 cols_y,
                 card.w - 24.0,
-                40.0,
+                38.0,
                 &snap.cpu_cores,
-                Color4::from_hex(COL_CPU, alpha),
+                mc.cpu.with_alpha(alpha),
                 palette.warning.with_alpha(alpha),
                 palette.critical.with_alpha(alpha),
                 palette.track.with_alpha(palette.track.a * alpha),
@@ -672,7 +745,7 @@ fn draw_detail(
                             seg_w,
                             18.0,
                             5.0,
-                            palette.pill_fill.with_alpha(alpha),
+                            palette.pill_fill.with_alpha(palette.pill_fill.a * alpha),
                         );
                     }
                     painter.draw_text(
@@ -707,7 +780,7 @@ fn draw_detail(
                 chart_r.w - 28.0,
                 chart_r.h,
                 hist,
-                Color4::from_hex(COL_GPU, alpha),
+                mc.gpu.with_alpha(alpha),
                 0.18 * alpha,
                 1.8,
             );
@@ -716,7 +789,7 @@ fn draw_detail(
                 RectDip::new(chart_r.x, chart_r.y, chart_r.w - 28.0, chart_r.h),
                 hist,
                 ui.hovered_pt,
-                Color4::from_hex(COL_GPU, 1.0),
+                mc.gpu,
                 |v| format!("{:.0}%", v * 100.0),
                 palette,
                 alpha,
@@ -735,7 +808,7 @@ fn draw_detail(
             let vw = card.w - 24.0;
             painter.fill_round_rect(card.x + 12.0, vy + 18.0, vw, 7.0, 3.5, palette.track.with_alpha(palette.track.a * alpha));
             let vf = if vt > 0.1 { (vu / vt).clamp(0.02, 1.0) } else { 0.0 };
-            painter.fill_round_rect(card.x + 12.0, vy + 18.0, vw * vf, 7.0, 3.5, Color4::from_hex(COL_GPU, 0.92 * alpha));
+            painter.fill_round_rect(card.x + 12.0, vy + 18.0, vw * vf, 7.0, 3.5, mc.gpu.with_alpha(0.92 * alpha));
         }
         MonitorDetailKind::Memory => {
             painter.draw_text(
@@ -774,7 +847,7 @@ fn draw_detail(
                 chart_r.w - 28.0,
                 chart_r.h,
                 &snap.mem_history,
-                Color4::from_hex(COL_MEM, alpha),
+                mc.mem.with_alpha(alpha),
                 0.18 * alpha,
                 1.8,
             );
@@ -783,7 +856,7 @@ fn draw_detail(
                 RectDip::new(chart_r.x, chart_r.y, chart_r.w - 28.0, chart_r.h),
                 &snap.mem_history,
                 ui.hovered_pt,
-                Color4::from_hex(COL_MEM, 1.0),
+                mc.mem,
                 |v| format!("{:.0}%", v * 100.0),
                 palette,
                 alpha,
@@ -799,8 +872,8 @@ fn draw_detail(
             let w1 = (sw - 4.0) * used_f;
             let w2 = (sw - 4.0) * cache_f;
             let w3 = (sw - 4.0) * free_f;
-            painter.fill_round_rect(card.x + 12.0, sy, w1, 26.0, 5.0, Color4::from_hex(COL_MEM, 0.82 * alpha));
-            painter.fill_round_rect(card.x + 14.0 + w1, sy, w2, 26.0, 5.0, Color4::from_hex(COL_MEM, 0.32 * alpha));
+            painter.fill_round_rect(card.x + 12.0, sy, w1, 26.0, 5.0, mc.mem.with_alpha(0.82 * alpha));
+            painter.fill_round_rect(card.x + 14.0 + w1, sy, w2, 26.0, 5.0, mc.mem.with_alpha(0.32 * alpha));
             painter.fill_round_rect(card.x + 16.0 + w1 + w2, sy, w3, 26.0, 5.0, palette.track.with_alpha(0.75 * alpha));
             if w1 > 54.0 {
                 painter.draw_text(
@@ -842,7 +915,7 @@ fn draw_detail(
                 110.0,
                 20.0,
                 TextStyle::BodyBold,
-                Color4::from_hex(COL_DOWN, alpha),
+                mc.down.with_alpha(alpha),
             );
             painter.draw_text(
                 &format!("↑ {}", format_rate(snap.net_up_kbps)),
@@ -851,7 +924,7 @@ fn draw_detail(
                 110.0,
                 20.0,
                 TextStyle::BodyBold,
-                Color4::from_hex(COL_UP, alpha),
+                mc.up.with_alpha(alpha),
             );
             let chart_r = RectDip::new(card.x + 12.0, card.y + 38.0, card.w - 24.0, (card.h - 62.0).max(70.0));
             painter.draw_bipolar_chart(
@@ -861,8 +934,8 @@ fn draw_detail(
                 chart_r.h,
                 &snap.net_down_history,
                 &snap.net_up_history,
-                Color4::from_hex(COL_DOWN, alpha),
-                Color4::from_hex(COL_UP, alpha),
+                mc.down.with_alpha(alpha),
+                mc.up.with_alpha(alpha),
                 palette.track.with_alpha(0.65 * alpha),
             );
             draw_crosshair_tooltip(
@@ -870,7 +943,7 @@ fn draw_detail(
                 chart_r,
                 &snap.net_down_history,
                 ui.hovered_pt,
-                Color4::from_hex(COL_DOWN, 1.0),
+                mc.down,
                 |_| format!("↓ {} · ↑ {}", format_rate(snap.net_down_kbps), format_rate(snap.net_up_kbps)),
                 palette,
                 alpha,
@@ -906,7 +979,7 @@ fn draw_detail(
                 } else if frac > 0.78 {
                     palette.warning
                 } else {
-                    Color4::from_hex(COL_DISK, 1.0)
+                    mc.disk
                 };
                 painter.fill_round_rect(bar_x, ry + 7.0, (bar_w * frac).max(5.0), 7.0, 3.5, col.with_alpha(0.92 * alpha));
                 painter.draw_text(
@@ -922,7 +995,9 @@ fn draw_detail(
         }
     }
 
-    draw_process_list(painter, list_r, snap, palette, ui, is_glass, is_light, alpha);
+    if show_processes {
+        draw_process_list(painter, list_r, snap, palette, ui, is_glass, is_light, alpha);
+    }
 }
 
 fn draw_grid_lines(
@@ -1023,12 +1098,11 @@ fn draw_process_list(
     snap: &MonitorSnapshot,
     palette: &ThemePalette,
     ui: &UiViewState,
-    is_glass: bool,
-    is_light: bool,
+    _is_glass: bool,
+    _is_light: bool,
     alpha: f32,
 ) {
-    painter.draw_glass_tile(r.x, r.y, r.w, r.h, 12.0, is_glass, is_light, false, alpha);
-
+    // Borderless direct placement on panel surface (exact monitor-redesign-v1.html!)
     // Header row with clickable CPU / 内存 sort pill
     let head_h = 26.0;
     painter.draw_text(
@@ -1105,25 +1179,41 @@ fn draw_process_list(
             painter.fill_round_rect(rr.x, rr.y, rr.w, rr.h, 6.0, palette.card_hover.with_alpha(palette.card_hover.a * alpha));
         }
 
-        // Colored 14x14 initial icon badge (.l-row .ic)
-        let ic_col = badge_color_for_name(&p.name);
-        painter.fill_round_rect(rr.x + 5.0, rr.y + 4.0, 14.0, 14.0, 4.0, ic_col.with_alpha(0.88 * alpha));
-        let initial = p
-            .name
-            .chars()
-            .next()
-            .unwrap_or('?')
-            .to_ascii_uppercase()
-            .to_string();
-        painter.draw_text(
-            &initial,
-            rr.x + 5.0,
-            rr.y + 3.5,
-            14.0,
-            15.0,
-            TextStyle::MicroCenter,
-            Color4::new(1.0, 1.0, 1.0, alpha),
-        );
+        // Real Windows 16x16 EXE icon (SHGetFileInfoW), falling back to colored initial badge
+        if let Some(bgra) = p.icon_bgra.as_deref()
+            && bgra.len() == 16 * 16 * 4
+        {
+            painter.draw_bgra_bitmap(
+                rr.x + 4.0,
+                rr.y + 3.0,
+                16.0,
+                16.0,
+                3.0,
+                16,
+                16,
+                bgra,
+                alpha,
+            );
+        } else {
+            let ic_col = badge_color_for_name(&p.name);
+            painter.fill_round_rect(rr.x + 5.0, rr.y + 4.0, 14.0, 14.0, 4.0, ic_col.with_alpha(0.88 * alpha));
+            let initial = p
+                .name
+                .chars()
+                .next()
+                .unwrap_or('?')
+                .to_ascii_uppercase()
+                .to_string();
+            painter.draw_text(
+                &initial,
+                rr.x + 5.0,
+                rr.y + 3.5,
+                14.0,
+                15.0,
+                TextStyle::MicroCenter,
+                Color4::new(1.0, 1.0, 1.0, alpha),
+            );
+        }
 
         let name_w = (rr.w - 126.0).max(40.0);
         painter.draw_text(
@@ -1190,7 +1280,7 @@ fn draw_process_list(
         );
         let open_btn = RectDip::new(foot.x + foot.w - 114.0, foot.y + 3.0, 44.0, 20.0);
         let kill_btn = RectDip::new(foot.x + foot.w - 66.0, foot.y + 3.0, 62.0, 20.0);
-        painter.fill_round_rect(open_btn.x, open_btn.y, open_btn.w, open_btn.h, 5.0, palette.pill_fill.with_alpha(alpha));
+        painter.fill_round_rect(open_btn.x, open_btn.y, open_btn.w, open_btn.h, 5.0, palette.pill_fill.with_alpha(palette.pill_fill.a * alpha));
         painter.draw_text("打开", open_btn.x, open_btn.y, open_btn.w, open_btn.h, TextStyle::MicroCenter, palette.text_primary.with_alpha(alpha));
         let confirming = ui.confirm_kill_pid == Some(pid);
         painter.fill_round_rect(
@@ -1202,7 +1292,7 @@ fn draw_process_list(
             if confirming {
                 palette.critical.with_alpha(0.85 * alpha)
             } else {
-                palette.pill_fill.with_alpha(alpha)
+                palette.pill_fill.with_alpha(palette.pill_fill.a * alpha)
             },
         );
         painter.draw_text(
@@ -1226,13 +1316,18 @@ pub fn hit_test(
     x: f32,
     y: f32,
     snap: &MonitorSnapshot,
+    show_processes: bool,
     ui: &UiViewState,
 ) -> UiAction {
     let list_r = process_list_rect(area);
-    let left_w = list_r.x - area.x - 12.0;
+    let left_w = if show_processes {
+        list_r.x - area.x - 12.0
+    } else {
+        area.w
+    };
 
     // 1. Process list interactions
-    if list_r.contains(x, y) {
+    if show_processes && list_r.contains(x, y) {
         let cpu_h = RectDip::new(list_r.x + list_r.w - 114.0, list_r.y + 3.0, 48.0, 20.0);
         let mem_h = RectDip::new(list_r.x + list_r.w - 62.0, list_r.y + 3.0, 54.0, 20.0);
         if cpu_h.contains(x, y) {

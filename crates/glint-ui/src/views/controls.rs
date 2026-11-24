@@ -292,13 +292,20 @@ pub fn draw(
         is_light,
         alpha,
     );
+    let awake_sub = if !snap.keep_awake {
+        "已关闭".to_string()
+    } else if let Some(mins) = snap.keep_awake_remaining_min {
+        format!("剩余 {mins}m")
+    } else {
+        "唤醒中".to_string()
+    };
     draw_round_switch(
         painter,
         l.keep_awake,
         l.radius,
         IconKind::Coffee,
         "保持唤醒",
-        if snap.keep_awake { "唤醒中" } else { "已关闭" },
+        &awake_sub,
         snap.keep_awake,
         false,
         false,
@@ -374,30 +381,56 @@ fn draw_music_tile(
 
     let pad = (r.h * 0.085).clamp(9.0, 14.0);
     let cover = (r.h * 0.31).clamp(36.0, 48.0);
-    // Album art rounded square
-    painter.fill_round_rect(
-        r.x + pad,
-        r.y + pad,
-        cover,
-        cover,
-        10.0,
-        if is_light {
-            Color4::new(0.0, 0.0, 0.0, 0.08 * alpha)
-        } else {
-            Color4::new(1.0, 1.0, 1.0, 0.08 * alpha)
-        },
-    );
-    painter.draw_icon(
-        IconKind::Music,
-        r.x + pad + (cover - 20.0) * 0.5,
-        r.y + pad + (cover - 20.0) * 0.5,
-        20.0,
-        if audio.playing {
-            palette.accent.with_alpha(alpha)
-        } else {
-            palette.text_muted.with_alpha(0.75 * alpha)
-        },
-    );
+    // Album art rounded square (real SMTC thumbnail when available, crisp music icon fallback)
+    if let Some(bgra) = audio.cover_bgra.as_deref()
+        && audio.cover_w > 0
+        && audio.cover_h > 0
+    {
+        painter.draw_bgra_bitmap(
+            r.x + pad,
+            r.y + pad,
+            cover,
+            cover,
+            10.0,
+            audio.cover_w,
+            audio.cover_h,
+            bgra,
+            alpha,
+        );
+        painter.stroke_round_rect(
+            r.x + pad,
+            r.y + pad,
+            cover,
+            cover,
+            10.0,
+            0.8,
+            Color4::new(1.0, 1.0, 1.0, 0.16 * alpha),
+        );
+    } else {
+        painter.fill_round_rect(
+            r.x + pad,
+            r.y + pad,
+            cover,
+            cover,
+            10.0,
+            if is_light {
+                Color4::new(0.0, 0.0, 0.0, 0.08 * alpha)
+            } else {
+                Color4::new(1.0, 1.0, 1.0, 0.08 * alpha)
+            },
+        );
+        painter.draw_icon(
+            IconKind::Music,
+            r.x + pad + (cover - 20.0) * 0.5,
+            r.y + pad + (cover - 20.0) * 0.5,
+            20.0,
+            if audio.playing {
+                palette.accent.with_alpha(alpha)
+            } else {
+                palette.text_muted.with_alpha(0.75 * alpha)
+            },
+        );
+    }
 
     // Top-right Audio Output button
     let ob = l.music_output;
@@ -788,43 +821,33 @@ fn draw_round_switch(
     is_light: bool,
     alpha: f32,
 ) {
+    // Exact BrimDeck ControlTiles.cs round switch aesthetic:
+    // Dark glass body + luminous circular accent disc behind the glyph when ON (never glaring white block!)
+    painter.draw_glass_tile(r.x, r.y, r.w, r.h, radius, is_glass, is_light, hovered, alpha);
     if active {
-        let (c0, c1) = if warn {
-            (
-                Color4::from_hex(0xEF4444, 0.85 * alpha),
-                Color4::from_hex(0xDC2626, 0.90 * alpha),
-            )
+        let tint = if warn {
+            Color4::from_hex(0xEF4444, 1.0)
         } else {
-            (
-                Color4::new(0.95, 0.96, 0.98, 0.92 * alpha),
-                Color4::new(0.86, 0.88, 0.92, 0.92 * alpha),
-            )
+            Color4::from_hex(0x2584FF, 1.0)
         };
-        painter.fill_round_rect_gradient(r.x, r.y, r.w, r.h, radius, c0, c1, true);
+        painter.fill_round_rect(r.x, r.y, r.w, r.h, radius, tint.with_alpha(0.16 * alpha));
         painter.stroke_round_rect(
             r.x + 0.5,
             r.y + 0.5,
             r.w - 1.0,
             r.h - 1.0,
             radius - 0.5,
-            0.9,
-            Color4::new(1.0, 1.0, 1.0, 0.45 * alpha),
+            1.0,
+            tint.with_alpha(0.55 * alpha),
         );
-    } else {
-        painter.draw_glass_tile(r.x, r.y, r.w, r.h, radius, is_glass, is_light, hovered, alpha);
+        painter.fill_circle(r.x + r.w * 0.5, r.y + 20.5, 13.5, tint.with_alpha(0.92 * alpha));
     }
 
-    let (ic_col, title_col, sub_col) = if active && !warn {
-        (
-            palette.accent.with_alpha(alpha),
-            Color4::new(0.08, 0.08, 0.10, alpha),
-            Color4::new(0.22, 0.22, 0.26, 0.85 * alpha),
-        )
-    } else if active && warn {
+    let (ic_col, title_col, sub_col) = if active {
         (
             Color4::new(1.0, 1.0, 1.0, alpha),
-            Color4::new(1.0, 1.0, 1.0, alpha),
-            Color4::new(1.0, 1.0, 1.0, 0.84 * alpha),
+            palette.text_primary.with_alpha(alpha),
+            palette.text_secondary.with_alpha(0.92 * alpha),
         )
     } else {
         (
@@ -834,7 +857,14 @@ fn draw_round_switch(
         )
     };
 
-    painter.draw_icon(icon, r.x + (r.w - 19.0) * 0.5, r.y + 11.0, 19.0, ic_col);
+    let ic_sz = if active { 16.0 } else { 19.0 };
+    painter.draw_icon(
+        icon,
+        r.x + (r.w - ic_sz) * 0.5,
+        r.y + (20.5 - ic_sz * 0.5),
+        ic_sz,
+        ic_col,
+    );
     painter.draw_text(
         title,
         r.x + 2.0,

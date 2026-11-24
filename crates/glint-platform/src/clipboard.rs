@@ -1,4 +1,7 @@
-use glint_core::ClipEntry;
+use std::path::{Path, PathBuf};
+
+use glint_core::{ClipEntry, StagedFile};
+use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
@@ -40,7 +43,102 @@ impl Default for ClipboardHistory {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+struct PersistedClip {
+    preview: String,
+    full_text: String,
+    time_label: String,
+    pinned: bool,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct PersistedShelf {
+    #[serde(default)]
+    clips: Vec<PersistedClip>,
+    #[serde(default)]
+    staged_files: Vec<String>,
+}
+
 impl ClipboardHistory {
+    pub fn load_from_disk(&mut self, path: &Path) -> Vec<StagedFile> {
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            return Vec::new();
+        };
+        let Ok(shelf) = serde_json::from_str::<PersistedShelf>(&raw) else {
+            return Vec::new();
+        };
+        self.stored.clear();
+        for c in shelf.clips.into_iter().take(100) {
+            if c.full_text.trim().is_empty() {
+                continue;
+            }
+            let entry = ClipEntry {
+                id: self.next_id,
+                preview: c.preview,
+                full_text: c.full_text,
+                time_label: c.time_label,
+                kind_label: "文本".to_string(),
+                pinned: c.pinned,
+                is_image: false,
+                image_w: 0,
+                image_h: 0,
+                image_bgra: None,
+            };
+            self.next_id += 1;
+            self.stored.push(StoredClip {
+                entry,
+                raw_dib: None,
+            });
+        }
+        self.sync_cache();
+        let mut files = Vec::new();
+        for p_str in shelf.staged_files.into_iter().take(40) {
+            let p = PathBuf::from(&p_str);
+            if let Ok(meta) = std::fs::metadata(&p) {
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| p_str.clone());
+                files.push(StagedFile {
+                    path: p,
+                    name,
+                    size_bytes: meta.len(),
+                });
+            }
+        }
+        files
+    }
+
+    pub fn save_to_disk(&self, path: &Path, staged_files: &[StagedFile]) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let clips = self
+            .stored
+            .iter()
+            .filter(|s| !s.entry.is_image && !s.entry.full_text.is_empty())
+            .take(100)
+            .map(|s| PersistedClip {
+                preview: s.entry.preview.clone(),
+                full_text: s.entry.full_text.clone(),
+                time_label: s.entry.time_label.clone(),
+                pinned: s.entry.pinned,
+            })
+            .collect();
+        let staged_files = staged_files
+            .iter()
+            .take(40)
+            .map(|f| f.path.to_string_lossy().to_string())
+            .collect();
+        let shelf = PersistedShelf {
+            clips,
+            staged_files,
+        };
+        if let Ok(json) = serde_json::to_string_pretty(&shelf) {
+            let _ = std::fs::write(path, json);
+        }
+    }
+
     pub fn items(&self) -> &[ClipEntry] {
         &self.items_cache
     }
@@ -50,6 +148,11 @@ impl ClipboardHistory {
     }
 
     pub fn poll(&mut self, time_hhmm: &str) -> bool {
+        self.poll_with_limit(time_hhmm, 36)
+    }
+
+    pub fn poll_with_limit(&mut self, time_hhmm: &str, max_items: usize) -> bool {
+        let cap = max_items.clamp(10, 200);
         let seq = unsafe { GetClipboardSequenceNumber() };
         if seq == self.last_seq {
             return false;
@@ -97,7 +200,7 @@ impl ClipboardHistory {
                         raw_dib: None,
                     },
                 );
-                self.stored.truncate(36);
+                self.stored.truncate(cap);
                 self.sync_cache();
                 return true;
             }
@@ -137,7 +240,7 @@ impl ClipboardHistory {
                     true
                 }
             });
-            self.stored.truncate(36);
+            self.stored.truncate(cap);
             self.sync_cache();
             return true;
         }

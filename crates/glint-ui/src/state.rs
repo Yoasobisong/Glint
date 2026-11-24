@@ -56,6 +56,7 @@ pub enum UiAction {
 
     // Transfer Hub actions
     SetClipTab(bool),
+    SelectClipDetail(Option<usize>),
     ToggleHubSearch,
     PasteClip(usize),
     CopyClip(usize),
@@ -73,6 +74,7 @@ pub enum UiAction {
     MarkAllAgentsRead,
     AgentPrevPage,
     AgentNextPage,
+    ActivateAgentWindow(usize),
     CopyAgentResume(usize),
 
     // Music actions (shared by Control Center embedded Music card + Music page)
@@ -96,6 +98,7 @@ pub struct UiViewState {
     pub usage_detail_idx: Option<usize>,
     pub clip_scroll: usize,
     pub clip_favorites_only: bool,
+    pub clip_detail_idx: Option<usize>,
     pub hub_searching: bool,
     pub hub_query: String,
     pub copied_clip_id: Option<u64>,
@@ -125,6 +128,7 @@ impl Default for UiViewState {
             usage_detail_idx: None,
             clip_scroll: 0,
             clip_favorites_only: false,
+            clip_detail_idx: None,
             hub_searching: false,
             hub_query: String::new(),
             copied_clip_id: None,
@@ -170,6 +174,10 @@ impl UiViewState {
     }
 
     pub fn escape(&mut self) -> bool {
+        if self.clip_detail_idx.is_some() {
+            self.clip_detail_idx = None;
+            return true;
+        }
         if self.hub_searching {
             self.hub_searching = false;
             self.hub_query.clear();

@@ -2,11 +2,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::config::GlintConfig;
 use crate::models::{AgentPhase, AgentProvider, AgentSession, AgentSnapshot};
 
 /// Scans local Claude Code, Codex, and Antigravity session directories (matching BrimDeck's
 /// `AgentMonitorService` paths) in pure Rust with bounded tail reads (zero full-file loads!).
 pub fn scan_local_agents() -> AgentSnapshot {
+    scan_local_agents_with_config(&GlintConfig::default())
+}
+
+pub fn scan_local_agents_with_config(cfg: &GlintConfig) -> AgentSnapshot {
     let mut sessions = Vec::new();
     let now = now_epoch_sec();
     let Some(home) = user_home_dir() else {
@@ -14,16 +19,22 @@ pub fn scan_local_agents() -> AgentSnapshot {
     };
 
     // 1. Antigravity brain transcripts: ~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl
-    let agy_brain = home.join(".gemini").join("antigravity").join("brain");
-    scan_antigravity_brain(&agy_brain, now, &mut sessions);
+    if cfg.agent_watch_antigravity {
+        let agy_brain = home.join(".gemini").join("antigravity").join("brain");
+        scan_antigravity_brain(&agy_brain, now, &mut sessions);
+    }
 
     // 2. Claude Code sessions: ~/.claude/projects/**/*.jsonl
-    let claude_projects = home.join(".claude").join("projects");
-    scan_jsonl_dir(&claude_projects, AgentProvider::Claude, now, &mut sessions, 2);
+    if cfg.agent_watch_claude {
+        let claude_projects = home.join(".claude").join("projects");
+        scan_jsonl_dir(&claude_projects, AgentProvider::Claude, now, &mut sessions, 2);
+    }
 
     // 3. Codex sessions: ~/.codex/sessions/**/*.jsonl
-    let codex_sessions = home.join(".codex").join("sessions");
-    scan_jsonl_dir(&codex_sessions, AgentProvider::Codex, now, &mut sessions, 3);
+    if cfg.agent_watch_codex {
+        let codex_sessions = home.join(".codex").join("sessions");
+        scan_jsonl_dir(&codex_sessions, AgentProvider::Codex, now, &mut sessions, 3);
+    }
 
     // Sort newest first, active sessions prioritized
     sessions.sort_by(|a, b| {
@@ -79,6 +90,7 @@ fn scan_antigravity_brain(root: &Path, now: u64, out: &mut Vec<AgentSession>) {
             model: "Gemini".to_string(),
             effort: String::new(),
             status_detail: phase.label().to_string(),
+            resume_command: format!("agy open {id}"),
             duration_sec,
             age_sec: age,
             updated_epoch_sec: modified,
@@ -135,6 +147,12 @@ fn scan_jsonl_dir(
             .map(|d| d.as_secs())
             .unwrap_or(modified);
         let duration_sec = modified.saturating_sub(created).max(1);
+        let resume_command = match provider {
+            AgentProvider::Claude => format!("claude --resume {stem}"),
+            AgentProvider::Codex => format!("codex resume {stem}"),
+            AgentProvider::Antigravity => format!("agy open {stem}"),
+            AgentProvider::Dsh => format!("dsh resume {stem}"),
+        };
         out.push(AgentSession {
             key: format!("{}:{}", provider.name(), path.display()),
             provider,
@@ -144,6 +162,7 @@ fn scan_jsonl_dir(
             model: provider.name().to_string(),
             effort: String::new(),
             status_detail: phase.label().to_string(),
+            resume_command,
             duration_sec,
             age_sec: age,
             updated_epoch_sec: modified,

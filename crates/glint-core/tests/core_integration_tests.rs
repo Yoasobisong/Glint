@@ -16,6 +16,7 @@ fn config_round_trips_on_disk() {
         wave_color_hex: 0x5CE1E6,
         top_margin_dip: 4.0,
         hide_in_fullscreen: false,
+        ..GlintConfig::default()
     };
     cfg.save(&path).expect("save config");
     let loaded = GlintConfig::load_or_default(&path);

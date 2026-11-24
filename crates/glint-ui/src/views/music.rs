@@ -30,23 +30,40 @@ pub fn draw(
         palette.card_border.with_alpha(palette.card_border.a * alpha),
     );
 
-    // Album visual tile
+    // Album visual tile (real SMTC thumbnail when available)
     let art = RectDip::new(area.x + 16.0, area.y + 18.0, 96.0, 96.0);
-    painter.fill_round_rect(
-        art.x,
-        art.y,
-        art.w,
-        art.h,
-        16.0,
-        wave_color.with_alpha(0.24 * alpha),
-    );
-    painter.draw_icon(
-        IconKind::Music,
-        art.x + 30.0,
-        art.y + 30.0,
-        36.0,
-        wave_color.with_alpha(0.95 * alpha),
-    );
+    if let Some(bgra) = audio.cover_bgra.as_deref()
+        && audio.cover_w > 0
+        && audio.cover_h > 0
+    {
+        painter.draw_bgra_bitmap(
+            art.x,
+            art.y,
+            art.w,
+            art.h,
+            16.0,
+            audio.cover_w,
+            audio.cover_h,
+            bgra,
+            alpha,
+        );
+    } else {
+        painter.fill_round_rect(
+            art.x,
+            art.y,
+            art.w,
+            art.h,
+            16.0,
+            wave_color.with_alpha(0.24 * alpha),
+        );
+        painter.draw_icon(
+            IconKind::Music,
+            art.x + 30.0,
+            art.y + 30.0,
+            36.0,
+            wave_color.with_alpha(0.95 * alpha),
+        );
+    }
 
     let tx = art.x + art.w + 18.0;
     let tw = area.x + area.w - tx - 16.0;

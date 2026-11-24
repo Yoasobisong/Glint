@@ -7,3 +7,15 @@ edition.workspace = true
 glint-core = { path = "../glint-core" }
 glint-render = { path = "../glint-render" }
 windows = { workspace = true, features = ["Win32_Graphics_Direct2D"] }
+
+[dev-dependencies]
+glint-platform = { path = "../glint-platform" }
+windows = { workspace = true, features = [
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+] }

@@ -20,8 +20,10 @@ use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
-    ID3D11DeviceContext, ID3D11RenderTargetView, ID3D11Texture2D,
+    D3D11_BIND_RENDER_TARGET, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
+    D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
+    ID3D11RenderTargetView, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
@@ -495,6 +497,7 @@ impl RenderContext {
             let mut painter = UiPainter {
                 factory: &self.d2d_factory,
                 d2d: &self.d2d_ctx,
+                dwrite: &self.dwrite,
                 brush: &self.brush_cache,
                 icons: &self.icons,
                 fmt_clock: &self.fmt_clock,
@@ -538,6 +541,7 @@ impl RenderContext {
 pub struct UiPainter<'a> {
     factory: &'a ID2D1Factory1,
     d2d: &'a ID2D1DeviceContext,
+    dwrite: &'a IDWriteFactory,
     brush: &'a ID2D1SolidColorBrush,
     icons: &'a IconPainter,
     fmt_clock: &'a IDWriteTextFormat,
@@ -764,21 +768,8 @@ impl<'a> UiPainter<'a> {
         draw_liquid_droplet(self.d2d, self.brush, cx, cy, radius, accent, pulse, alpha);
     }
 
-    pub fn draw_text(
-        &mut self,
-        text: &str,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        style: TextStyle,
-        color: Color4,
-    ) {
-        if color.a <= 0.001 || text.is_empty() {
-            return;
-        }
-        self.set_color(color);
-        let fmt = match style {
+    fn format_for(&self, style: TextStyle) -> &'a IDWriteTextFormat {
+        match style {
             TextStyle::ClockCenter => self.fmt_clock,
             TextStyle::PillTitle => self.fmt_pill,
             TextStyle::TabLabel => self.fmt_tab,
@@ -797,7 +788,42 @@ impl<'a> UiPainter<'a> {
             TextStyle::Micro => self.fmt_micro,
             TextStyle::MicroRight => self.fmt_micro_right,
             TextStyle::MicroCenter => self.fmt_micro_center,
-        };
+        }
+    }
+
+    /// Measures exact rendered text width in DIPs using DirectWrite layout metrics.
+    pub fn measure_text_width(&self, text: &str, style: TextStyle) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let fmt = self.format_for(style);
+        unsafe {
+            if let Ok(layout) = self.dwrite.CreateTextLayout(&wide, fmt, 2000.0, 100.0) {
+                let mut m = Default::default();
+                if layout.GetMetrics(&mut m).is_ok() {
+                    return m.widthIncludingTrailingWhitespace;
+                }
+            }
+        }
+        text.chars().count() as f32 * 8.0
+    }
+
+    pub fn draw_text(
+        &mut self,
+        text: &str,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        style: TextStyle,
+        color: Color4,
+    ) {
+        if color.a <= 0.001 || text.is_empty() {
+            return;
+        }
+        self.set_color(color);
+        let fmt = self.format_for(style);
         let wide: Vec<u16> = text.encode_utf16().collect();
         let rect = D2D_RECT_F {
             left: x,
@@ -1145,6 +1171,160 @@ fn to_d2d_color(c: Color4) -> D2D1_COLOR_F {
         g: c.g,
         b: c.b,
         a: c.a,
+    }
+}
+
+/// Renders one exact Glint frame (HLSL GlassPipeline + Direct2D/DirectWrite UiPainter)
+/// offscreen to a BGRA32 byte buffer for pixel-exact visual inspection and regression testing.
+pub fn render_ui_offscreen<F>(
+    width_px: u32,
+    height_px: u32,
+    dpi: u32,
+    glass_params: &GlassDrawParams,
+    draw_ui: F,
+) -> windows::core::Result<Vec<u8>>
+where
+    F: FnOnce(&ID2D1Factory1, &ID2D1DeviceContext, &mut UiPainter<'_>),
+{
+    unsafe {
+        let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
+        let mut device = None;
+        let mut d3d_ctx = None;
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            None,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            Some(&levels),
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            Some(&mut d3d_ctx),
+        )?;
+        let device = device.unwrap();
+        let d3d_ctx = d3d_ctx.unwrap();
+
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width_px,
+            Height: height_px,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            ..Default::default()
+        };
+        let mut rt_tex = None;
+        device.CreateTexture2D(&desc, None, Some(&mut rt_tex))?;
+        let rt_tex = rt_tex.unwrap();
+        let mut rtv = None;
+        device.CreateRenderTargetView(&rt_tex, None, Some(&mut rtv))?;
+        let rtv = rtv.unwrap();
+
+        let glass = GlassPipeline::new(&device)?;
+        glass.draw(&d3d_ctx, &rtv, None, glass_params);
+
+        let dxgi_device: IDXGIDevice = device.cast()?;
+        let d2d_factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+        let d2d_device = d2d_factory.CreateDevice(&dxgi_device)?;
+        let d2d_ctx = d2d_device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+        d2d_ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        d2d_ctx.SetDpi(dpi as f32, dpi as f32);
+
+        let surface: IDXGISurface = rt_tex.cast()?;
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: dpi as f32,
+            dpiY: dpi as f32,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            ..Default::default()
+        };
+        let target = d2d_ctx.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
+        d2d_ctx.SetTarget(&target);
+
+        let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+        let brush = d2d_ctx.CreateSolidColorBrush(
+            &D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
+            None,
+        )?;
+        let icons = IconPainter::new(&d2d_factory)?;
+
+        let fmt_clock = make_text_format(&dwrite, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, true, false)?;
+        let fmt_pill = make_text_format(&dwrite, 12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, true, false)?;
+        let fmt_tab = make_text_format(&dwrite, 11.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, true, false)?;
+        let fmt_heading = make_text_format(&dwrite, 15.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, false)?;
+        let fmt_display_hero = make_text_format(&dwrite, 27.0, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, false)?;
+        let fmt_metric_big = make_text_format(&dwrite, 22.0, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, false)?;
+        let fmt_metric_mid = make_text_format(&dwrite, 17.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, false)?;
+        let fmt_body = make_text_format(&dwrite, 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true, false)?;
+        let fmt_body_bold = make_text_format(&dwrite, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, true, false)?;
+        let fmt_body_center = make_text_format(&dwrite, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, true, false)?;
+        let fmt_body_right = make_text_format(&dwrite, 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, true, false)?;
+        let fmt_caption = make_text_format(&dwrite, 10.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true, false)?;
+        let fmt_caption_right = make_text_format(&dwrite, 10.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, true, false)?;
+        let fmt_caption_center = make_text_format(&dwrite, 10.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, true, false)?;
+        let fmt_wrap_caption = make_text_format(&dwrite, 11.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, false, true)?;
+        let fmt_micro = make_text_format(&dwrite, 9.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true, false)?;
+        let fmt_micro_right = make_text_format(&dwrite, 9.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, true, false)?;
+        let fmt_micro_center = make_text_format(&dwrite, 9.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, true, false)?;
+
+        d2d_ctx.BeginDraw();
+        let mut painter = UiPainter {
+            factory: &d2d_factory,
+            d2d: &d2d_ctx,
+            dwrite: &dwrite,
+            brush: &brush,
+            icons: &icons,
+            fmt_clock: &fmt_clock,
+            fmt_pill: &fmt_pill,
+            fmt_tab: &fmt_tab,
+            fmt_heading: &fmt_heading,
+            fmt_display_hero: &fmt_display_hero,
+            fmt_metric_big: &fmt_metric_big,
+            fmt_metric_mid: &fmt_metric_mid,
+            fmt_body: &fmt_body,
+            fmt_body_bold: &fmt_body_bold,
+            fmt_body_center: &fmt_body_center,
+            fmt_body_right: &fmt_body_right,
+            fmt_caption: &fmt_caption,
+            fmt_caption_right: &fmt_caption_right,
+            fmt_caption_center: &fmt_caption_center,
+            fmt_wrap_caption: &fmt_wrap_caption,
+            fmt_micro: &fmt_micro,
+            fmt_micro_right: &fmt_micro_right,
+            fmt_micro_center: &fmt_micro_center,
+        };
+        draw_ui(&d2d_factory, &d2d_ctx, &mut painter);
+        let _ = d2d_ctx.EndDraw(None, None);
+        d2d_ctx.SetTarget(None);
+
+        let mut stg_desc = desc;
+        stg_desc.Usage = D3D11_USAGE_STAGING;
+        stg_desc.BindFlags = 0;
+        stg_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+        let mut stg = None;
+        device.CreateTexture2D(&stg_desc, None, Some(&mut stg))?;
+        let stg = stg.unwrap();
+        d3d_ctx.CopyResource(&stg, &rt_tex);
+
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        d3d_ctx.Map(&stg, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+        let row_bytes = (width_px * 4) as usize;
+        let mut out = vec![0u8; row_bytes * height_px as usize];
+        let src = mapped.pData as *const u8;
+        for y in 0..height_px as usize {
+            std::ptr::copy_nonoverlapping(
+                src.add(y * mapped.RowPitch as usize),
+                out.as_mut_ptr().add(y * row_bytes),
+                row_bytes,
+            );
+        }
+        d3d_ctx.Unmap(&stg, 0);
+        Ok(out)
     }
 }
 

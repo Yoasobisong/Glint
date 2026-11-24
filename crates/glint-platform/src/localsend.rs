@@ -36,9 +36,17 @@ struct SharedTransfer {
     label: String,
 }
 
+#[derive(Debug, Clone)]
+struct LocalSendPeer {
+    label: String,
+    ip: Ipv4Addr,
+    port: u16,
+    seen: Instant,
+}
+
 /// Real LocalSend v2 LAN service:
 /// - UDP multicast discovery (`224.0.0.167:53317`)
-/// - Lightweight HTTP v2 receiver (`GET /api/localsend/v2/info`, `POST /api/localsend/v2/prepare-upload`, `POST /api/localsend/v2/upload`)
+/// - Lightweight HTTP v2 receiver & sender (`GET /api/localsend/v2/info`, `POST /api/localsend/v2/prepare-upload`, `POST /api/localsend/v2/upload`)
 /// - Zero sockets & zero threads when toggled OFF!
 pub struct LocalSendDiscovery {
     active: bool,
@@ -47,7 +55,7 @@ pub struct LocalSendDiscovery {
     shared: Arc<Mutex<SharedTransfer>>,
     alias: String,
     fingerprint: String,
-    peers: Vec<(String, Instant)>,
+    peers: Vec<LocalSendPeer>,
     last_announce: Option<Instant>,
 }
 
@@ -87,7 +95,20 @@ impl LocalSendDiscovery {
     }
 
     pub fn peers(&self) -> Vec<String> {
-        self.peers.iter().map(|(n, _)| n.clone()).collect()
+        self.peers.iter().map(|p| p.label.clone()).collect()
+    }
+
+    pub fn send_file_to_first_peer(&self, path: PathBuf) -> bool {
+        let Some(peer) = self.peers.first().cloned() else {
+            return false;
+        };
+        let alias = self.alias.clone();
+        let fp = self.fingerprint.clone();
+        let shared = Arc::clone(&self.shared);
+        std::thread::spawn(move || {
+            send_file_http_v2(&peer, &path, &alias, &fp, &shared);
+        });
+        true
     }
 
     pub fn take_received_files(&self) -> Vec<StagedFile> {
@@ -149,23 +170,35 @@ impl LocalSendDiscovery {
         };
         let mut buf = [0u8; 2048];
         for _ in 0..8 {
-            let Ok((n, _addr)) = sock.recv_from(&mut buf) else {
+            let Ok((n, addr)) = sock.recv_from(&mut buf) else {
                 break;
             };
             if let Ok(ann) = serde_json::from_slice::<Announcement>(&buf[..n]) {
                 if ann.fingerprint == self.fingerprint {
                     continue;
                 }
+                let ip = match addr.ip() {
+                    std::net::IpAddr::V4(v4) => v4,
+                    std::net::IpAddr::V6(_) => continue,
+                };
                 let label = format!("{} ({})", ann.alias, ann.device_model);
-                if let Some(existing) = self.peers.iter_mut().find(|(p, _)| *p == label) {
-                    existing.1 = Instant::now();
+                let port = if ann.port > 0 { ann.port } else { LOCALSEND_PORT };
+                if let Some(existing) = self.peers.iter_mut().find(|p| p.label == label) {
+                    existing.ip = ip;
+                    existing.port = port;
+                    existing.seen = Instant::now();
                 } else {
-                    self.peers.push((label, Instant::now()));
+                    self.peers.push(LocalSendPeer {
+                        label,
+                        ip,
+                        port,
+                        seen: Instant::now(),
+                    });
                 }
             }
         }
         self.peers
-            .retain(|(_, seen)| seen.elapsed() < Duration::from_secs(30));
+            .retain(|p| p.seen.elapsed() < Duration::from_secs(30));
     }
 
     fn announce_now(&mut self) {
@@ -389,5 +422,132 @@ fn downloads_glint_dir() -> PathBuf {
         PathBuf::from(home).join("Downloads").join("Glint")
     } else {
         PathBuf::from("GlintDownloads")
+    }
+}
+
+/// Sends a staged file to a discovered LocalSend v2 peer via plain HTTP (`prepare-upload` -> `upload`).
+fn send_file_http_v2(
+    peer: &LocalSendPeer,
+    path: &Path,
+    alias: &str,
+    fingerprint: &str,
+    shared: &Arc<Mutex<SharedTransfer>>,
+) {
+    let Ok(bytes) = std::fs::read(path) else {
+        return;
+    };
+    let fname = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file.bin".to_string());
+    let addr = SocketAddrV4::new(peer.ip, peer.port);
+    if let Ok(mut g) = shared.lock() {
+        g.progress = Some(0.05);
+        g.label = format!("连接 {}", peer.label);
+    }
+
+    // 1. POST /api/localsend/v2/prepare-upload
+    let prep_body = serde_json::json!({
+        "info": {
+            "alias": alias,
+            "version": "2.0",
+            "deviceModel": "Windows",
+            "deviceType": "desktop",
+            "fingerprint": fingerprint,
+            "port": LOCALSEND_PORT,
+            "protocol": "http"
+        },
+        "files": {
+            "f1": {
+                "id": "f1",
+                "fileName": fname,
+                "size": bytes.len(),
+                "fileType": "application/octet-stream"
+            }
+        }
+    })
+    .to_string();
+
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr.into(), Duration::from_secs(4)) else {
+        if let Ok(mut g) = shared.lock() {
+            g.progress = None;
+            g.label.clear();
+        }
+        return;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+    let req = format!(
+        "POST /api/localsend/v2/prepare-upload HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        peer.ip, peer.port, prep_body.len(), prep_body
+    );
+    if stream.write_all(req.as_bytes()).is_err() {
+        if let Ok(mut g) = shared.lock() {
+            g.progress = None;
+            g.label.clear();
+        }
+        return;
+    }
+    let mut resp_raw = Vec::new();
+    let _ = stream.read_to_end(&mut resp_raw);
+    let resp_str = String::from_utf8_lossy(&resp_raw);
+    let Some((_, body_json)) = resp_str.split_once("\r\n\r\n") else {
+        if let Ok(mut g) = shared.lock() {
+            g.progress = None;
+            g.label.clear();
+        }
+        return;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body_json) else {
+        if let Ok(mut g) = shared.lock() {
+            g.progress = None;
+            g.label.clear();
+        }
+        return;
+    };
+    let Some(session_id) = v.get("sessionId").and_then(|s| s.as_str()) else {
+        if let Ok(mut g) = shared.lock() {
+            g.progress = None;
+            g.label.clear();
+        }
+        return;
+    };
+    let Some(token) = v
+        .get("files")
+        .and_then(|f| f.get("f1"))
+        .and_then(|t| t.as_str())
+    else {
+        if let Ok(mut g) = shared.lock() {
+            g.progress = None;
+            g.label.clear();
+        }
+        return;
+    };
+
+    // 2. POST /api/localsend/v2/upload?sessionId=...&fileId=f1&token=...
+    if let Ok(mut up) = TcpStream::connect_timeout(&addr.into(), Duration::from_secs(4)) {
+        let _ = up.set_write_timeout(Some(Duration::from_secs(30)));
+        let hdr = format!(
+            "POST /api/localsend/v2/upload?sessionId={session_id}&fileId=f1&token={token} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            peer.ip, peer.port, bytes.len()
+        );
+        if up.write_all(hdr.as_bytes()).is_ok() {
+            let chunk_sz = 32768usize;
+            let mut sent = 0usize;
+            for chunk in bytes.chunks(chunk_sz) {
+                if up.write_all(chunk).is_err() {
+                    break;
+                }
+                sent += chunk.len();
+                if let Ok(mut g) = shared.lock() {
+                    g.progress = Some((sent as f32 / bytes.len().max(1) as f32).clamp(0.05, 1.0));
+                    g.label = format!("发送 {fname}");
+                }
+            }
+        }
+    }
+    if let Ok(mut g) = shared.lock() {
+        g.progress = None;
+        g.label.clear();
     }
 }

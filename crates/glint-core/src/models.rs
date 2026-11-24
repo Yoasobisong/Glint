@@ -12,6 +12,9 @@ pub struct AudioSnapshot {
     pub title: String,
     pub artist: String,
     pub source_app: String,
+    pub cover_w: u32,
+    pub cover_h: u32,
+    pub cover_bgra: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -102,6 +105,7 @@ pub struct AgentSession {
     pub model: String,
     pub effort: String,
     pub status_detail: String,
+    pub resume_command: String,
     pub duration_sec: u64,
     pub age_sec: u64,
     pub updated_epoch_sec: u64,
@@ -162,6 +166,7 @@ pub struct ControlSnapshot {
     pub brightness_supported: bool,
     pub dark_mode_on: bool,
     pub keep_awake: bool,
+    pub keep_awake_remaining_min: Option<u32>,
     pub airplane_on: bool,
     pub hotspot_on: bool,
     pub projection_label: String,
@@ -186,6 +191,7 @@ impl Default for ControlSnapshot {
             brightness_supported: false,
             dark_mode_on: true,
             keep_awake: false,
+            keep_awake_remaining_min: None,
             airplane_on: false,
             hotspot_on: false,
             projection_label: "仅电脑".to_string(),
@@ -245,6 +251,8 @@ pub struct ProcEntry {
     pub exe_path: String,
     pub cpu_percent: f32,
     pub mem_mb: f32,
+    /// Optional 16x16 premultiplied BGRA Windows shell icon extracted from `exe_path`.
+    pub icon_bgra: Option<std::sync::Arc<Vec<u8>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -333,6 +341,7 @@ pub struct ModelUsageRow {
 #[derive(Debug, Clone)]
 pub struct ProviderUsage {
     pub name: String,
+    pub plan_badge: String,
     pub color: Color4,
     pub today_tokens: u64,
     pub week_tokens: u64,
@@ -343,6 +352,16 @@ pub struct ProviderUsage {
     pub sessions_7d: u32,
     pub quota_fraction: Option<f32>,
     pub status_label: String,
+    /// Optional BrimDeck-rich primary metric override (e.g. "Gemini · 5 小时" / "账户余额")
+    pub primary_label: String,
+    pub primary_value: String,
+    pub primary_sub: String,
+    pub primary_frac: Option<f32>,
+    /// Optional BrimDeck-rich secondary metric override (e.g. "Gemini · 每周" / "累计消费")
+    pub secondary_label: String,
+    pub secondary_value: String,
+    pub secondary_sub: String,
+    pub secondary_frac: Option<f32>,
     pub top_models: Vec<ModelUsageRow>,
 }
 

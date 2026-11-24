@@ -68,10 +68,19 @@ pub fn draw(
     let bar_h = 26.0;
     let y0 = area.y + 2.0;
 
-    // [Agent] badge pill
+    // [Agent] badge pill (low-contrast dark surface matching BrimDeck, never white blob!)
     let badge_r = RectDip::new(area.x, y0, 52.0, bar_h);
-    painter.fill_round_rect(badge_r.x, badge_r.y, badge_r.w, badge_r.h, 8.0, palette.card_fill.with_alpha(0.95 * alpha));
-    painter.stroke_round_rect(badge_r.x, badge_r.y, badge_r.w, badge_r.h, 8.0, 0.8, palette.card_border.with_alpha(alpha));
+    painter.draw_glass_tile(
+        badge_r.x,
+        badge_r.y,
+        badge_r.w,
+        badge_r.h,
+        8.0,
+        is_glass,
+        is_light,
+        false,
+        alpha,
+    );
     painter.draw_text("Agent", badge_r.x, badge_r.y, badge_r.w, badge_r.h, TextStyle::CaptionCenter, palette.text_primary.with_alpha(alpha));
 
     // Filter chips: 全部 N | 进行中 M | K 已结束
@@ -106,14 +115,14 @@ pub fn draw(
         );
     }
 
-    // Right-side source filter icons (Codex <>, Claude *, Antigravity ◎) + Mark All Read ✓✓
+    // Right-side source filter vector icons (Codex <>, Claude *, Antigravity orbit) + Mark All Read ✓✓
     let mark_r = RectDip::new(area.x + area.w - 26.0, y0, 24.0, bar_h);
     let provs = [
-        (AgentProvider::Codex, "<>", area.x + area.w - 112.0),
-        (AgentProvider::Claude, "*", area.x + area.w - 84.0),
-        (AgentProvider::Antigravity, "◎", area.x + area.w - 56.0),
+        (AgentProvider::Codex, IconKind::ProviderCodex, area.x + area.w - 112.0),
+        (AgentProvider::Claude, IconKind::ProviderClaude, area.x + area.w - 84.0),
+        (AgentProvider::Antigravity, IconKind::ProviderAntigravity, area.x + area.w - 56.0),
     ];
-    for (prov, sym, px) in provs {
+    for (prov, icon, px) in provs {
         let pr = RectDip::new(px, y0, 24.0, bar_h);
         let active = ui.agent_provider_filter == Some(prov);
         let dimmed = ui.agent_provider_filter.is_some() && !active;
@@ -121,8 +130,8 @@ pub fn draw(
         if active || hov {
             painter.fill_round_rect(pr.x, pr.y, pr.w, pr.h, 6.0, palette.pill_fill.with_alpha((if active { 0.9 } else { 0.45 }) * alpha));
         }
-        let col = prov.accent().with_alpha((if dimmed { 0.32 } else { 0.95 }) * alpha);
-        painter.draw_text(sym, pr.x, pr.y, pr.w, pr.h, TextStyle::BodyCenter, col);
+        let col = prov.accent().with_alpha((if dimmed { 0.30 } else { 0.96 }) * alpha);
+        painter.draw_icon(icon, pr.x + 4.5, pr.y + 5.5, 15.0, col);
     }
     if ui.hovered_pt.is_some_and(|(x, y)| mark_r.contains(x, y)) {
         painter.fill_round_rect(mark_r.x, mark_r.y, mark_r.w, mark_r.h, 6.0, palette.card_hover.with_alpha(palette.card_hover.a * alpha));
@@ -238,15 +247,29 @@ pub fn draw(
                 },
             );
 
-            painter.draw_text(
-                &format_duration(s.duration_sec),
-                r.x + r.w - 78.0,
-                r.y + 10.0,
-                66.0,
-                18.0,
-                TextStyle::BodyRight,
-                palette.text_primary.with_alpha(alpha),
-            );
+            if hovered {
+                let copy_r = RectDip::new(r.x + r.w - 58.0, r.y + 8.0, 46.0, 20.0);
+                painter.fill_round_rect(copy_r.x, copy_r.y, copy_r.w, copy_r.h, 5.0, palette.pill_fill.with_alpha(palette.pill_fill.a * alpha));
+                painter.draw_text(
+                    "复制命令",
+                    copy_r.x,
+                    copy_r.y,
+                    copy_r.w,
+                    copy_r.h,
+                    TextStyle::MicroCenter,
+                    palette.text_primary.with_alpha(alpha),
+                );
+            } else {
+                painter.draw_text(
+                    &format_duration(s.duration_sec),
+                    r.x + r.w - 78.0,
+                    r.y + 10.0,
+                    66.0,
+                    18.0,
+                    TextStyle::BodyRight,
+                    palette.text_primary.with_alpha(alpha),
+                );
+            }
             painter.draw_text(
                 &s.model,
                 r.x + r.w - 86.0,
@@ -372,16 +395,30 @@ pub fn draw(
                     palette.text_secondary.with_alpha(alpha)
                 },
             );
-            let time_s = format!("{} · 用时 {}", format_age(s.age_sec), format_duration(s.duration_sec));
-            painter.draw_text(
-                &time_s,
-                r.x + r.w - 120.0,
-                r.y,
-                114.0,
-                r.h,
-                TextStyle::MicroRight,
-                palette.text_muted.with_alpha(alpha),
-            );
+            if hovered {
+                let copy_r = RectDip::new(r.x + r.w - 54.0, r.y + 5.0, 48.0, 20.0);
+                painter.fill_round_rect(copy_r.x, copy_r.y, copy_r.w, copy_r.h, 5.0, palette.pill_fill.with_alpha(palette.pill_fill.a * alpha));
+                painter.draw_text(
+                    "恢复命令",
+                    copy_r.x,
+                    copy_r.y,
+                    copy_r.w,
+                    copy_r.h,
+                    TextStyle::MicroCenter,
+                    palette.text_primary.with_alpha(alpha),
+                );
+            } else {
+                let time_s = format!("{} · 用时 {}", format_age(s.age_sec), format_duration(s.duration_sec));
+                painter.draw_text(
+                    &time_s,
+                    r.x + r.w - 120.0,
+                    r.y,
+                    114.0,
+                    r.h,
+                    TextStyle::MicroRight,
+                    palette.text_muted.with_alpha(alpha),
+                );
+            }
         }
     }
 }
@@ -445,7 +482,11 @@ pub fn hit_test(
                 card_h,
             );
             if r.contains(x, y) {
-                return UiAction::CopyAgentResume(orig_idx);
+                let copy_r = RectDip::new(r.x + r.w - 58.0, r.y + 8.0, 46.0, 20.0);
+                if copy_r.contains(x, y) {
+                    return UiAction::CopyAgentResume(orig_idx);
+                }
+                return UiAction::ActivateAgentWindow(orig_idx);
             }
         }
         let used_rows = active_list.len().min(max_cards).div_ceil(2);
@@ -478,7 +519,11 @@ pub fn hit_test(
                 row_h,
             );
             if r.contains(x, y) {
-                return UiAction::CopyAgentResume(orig_idx);
+                let copy_r = RectDip::new(r.x + r.w - 54.0, r.y + 5.0, 48.0, 20.0);
+                if copy_r.contains(x, y) {
+                    return UiAction::CopyAgentResume(orig_idx);
+                }
+                return UiAction::ActivateAgentWindow(orig_idx);
             }
         }
     }

@@ -4,45 +4,89 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use crate::agents::{mtime_epoch_sec, now_epoch_sec, user_home_dir};
+use crate::config::GlintConfig;
 use crate::models::{ModelUsageRow, ProviderUsage, UsageSnapshot};
 use crate::theme::Color4;
 
-/// Streams local AI session logs across Claude Code, Codex, Cursor, and Antigravity
-/// for Today / 7-day / 30-day totals + per-model breakdown, with accurate Claude/Codex token pricing.
+/// Streams local AI session logs across Claude Code, Codex, Antigravity, Cursor, and DeepSeek
+/// (plus read-only compatibility with BrimDeck's `usage-last-seen.json` quota & balance cache!).
 pub fn scan_local_usage() -> UsageSnapshot {
+    scan_local_usage_with_config(&GlintConfig::default())
+}
+
+pub fn scan_local_usage_with_config(cfg: &GlintConfig) -> UsageSnapshot {
     let now = now_epoch_sec();
     let day_cutoff = now.saturating_sub(24 * 3600);
     let week_cutoff = now.saturating_sub(7 * 24 * 3600);
     let month_cutoff = now.saturating_sub(30 * 24 * 3600);
 
+    // Read-only enrichment from BrimDeck's live quota/balance cache if present on this machine
+    let brimdeck_cache = load_brimdeck_usage_cache();
+
     let mut providers = Vec::new();
     if let Some(h) = user_home_dir() {
-        providers.push(scan_jsonl_provider(
-            &h.join(".claude").join("projects"),
-            "Claude",
-            Color4::from_hex(0xE5A385, 1.0),
-            day_cutoff,
-            week_cutoff,
-            month_cutoff,
-            2,
-        ));
-        providers.push(scan_jsonl_provider(
-            &h.join(".codex").join("sessions"),
-            "Codex",
-            Color4::from_hex(0x98DBB0, 1.0),
-            day_cutoff,
-            week_cutoff,
-            month_cutoff,
-            3,
-        ));
-        providers.push(scan_antigravity_usage(
-            &h.join(".gemini").join("antigravity").join("brain"),
-            day_cutoff,
-            week_cutoff,
-            month_cutoff,
-        ));
-        providers.push(scan_cursor_usage(&h, day_cutoff, week_cutoff, month_cutoff));
+        if cfg.usage_show_antigravity {
+            let mut agy = scan_antigravity_usage(
+                &h.join(".gemini").join("antigravity").join("brain"),
+                day_cutoff,
+                week_cutoff,
+                month_cutoff,
+            );
+            if let Some(cached) = brimdeck_cache.get("Antigravity") {
+                merge_brimdeck_provider(&mut agy, cached);
+            }
+            providers.push(agy);
+        }
+        if cfg.usage_show_deepseek {
+            if let Some(cached) = brimdeck_cache.get("Dsh").or_else(|| brimdeck_cache.get("DeepSeek")) {
+                let mut ds = build_provider("DeepSeek", Color4::from_hex(0x6081DA, 1.0), Accum::default(), 4_000_000.0);
+                merge_brimdeck_provider(&mut ds, cached);
+                providers.push(ds);
+            }
+        }
+        if cfg.usage_show_claude {
+            let mut claude = scan_jsonl_provider(
+                &h.join(".claude").join("projects"),
+                "Claude",
+                Color4::from_hex(0xE5A385, 1.0),
+                day_cutoff,
+                week_cutoff,
+                month_cutoff,
+                2,
+            );
+            if let Some(cached) = brimdeck_cache.get("Claude") {
+                merge_brimdeck_provider(&mut claude, cached);
+            }
+            providers.push(claude);
+        }
+        if cfg.usage_show_codex {
+            let mut codex = scan_jsonl_provider(
+                &h.join(".codex").join("sessions"),
+                "Codex",
+                Color4::from_hex(0x98DBB0, 1.0),
+                day_cutoff,
+                week_cutoff,
+                month_cutoff,
+                3,
+            );
+            if let Some(cached) = brimdeck_cache.get("Codex") {
+                merge_brimdeck_provider(&mut codex, cached);
+            }
+            providers.push(codex);
+        }
+        if cfg.usage_show_cursor {
+            providers.push(scan_cursor_usage(&h, day_cutoff, week_cutoff, month_cutoff));
+        }
     }
+
+    // Prioritize providers with actual data / active quotas first so top 4 columns are always meaningful
+    providers.sort_by(|a, b| {
+        let a_score = (if !a.primary_value.is_empty() { 2 } else { 0 })
+            + (if a.month_tokens > 0 || a.sessions_7d > 0 { 1 } else { 0 });
+        let b_score = (if !b.primary_value.is_empty() { 2 } else { 0 })
+            + (if b.month_tokens > 0 || b.sessions_7d > 0 { 1 } else { 0 });
+        b_score.cmp(&a_score)
+    });
 
     let total_today_tokens = providers.iter().map(|p| p.today_tokens).sum();
     let total_week_tokens = providers.iter().map(|p| p.week_tokens).sum();
@@ -178,6 +222,11 @@ fn build_provider(name: &str, color: Color4, acc: Accum, scale_ref: f32) -> Prov
     };
     ProviderUsage {
         name: name.to_string(),
+        plan_badge: if acc.sessions_7d > 0 {
+            "Local".to_string()
+        } else {
+            "Idle".to_string()
+        },
         color,
         today_tokens: acc.today_tok,
         week_tokens: acc.week_tok,
@@ -192,7 +241,200 @@ fn build_provider(name: &str, color: Color4, acc: Accum, scale_ref: f32) -> Prov
             None
         },
         status_label,
+        primary_label: String::new(),
+        primary_value: String::new(),
+        primary_sub: String::new(),
+        primary_frac: None,
+        secondary_label: String::new(),
+        secondary_value: String::new(),
+        secondary_sub: String::new(),
+        secondary_frac: None,
         top_models,
+    }
+}
+
+/// Read-only parser for `%LOCALAPPDATA%\BrimDeck\usage-last-seen.json` (BrimDeck live quota & balance cache).
+fn load_brimdeck_usage_cache() -> HashMap<String, serde_json::Value> {
+    let mut out = HashMap::new();
+    let Ok(local) = std::env::var("LOCALAPPDATA") else {
+        return out;
+    };
+    let path = Path::new(&local).join("BrimDeck").join("usage-last-seen.json");
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return out;
+    };
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return out;
+    };
+    if let Some(arr) = root.get("Providers").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(id) = item.get("Id").and_then(|v| v.as_str()) {
+                out.insert(id.to_string(), item.clone());
+            }
+        }
+    }
+    out
+}
+
+fn merge_brimdeck_provider(dst: &mut ProviderUsage, src: &serde_json::Value) {
+    if let Some(plan) = src.get("Plan").and_then(|v| v.as_str()) {
+        if !plan.trim().is_empty() {
+            dst.plan_badge = plan.trim().to_string();
+        }
+    }
+    if let Some(metrics) = src.get("Metrics").and_then(|v| v.as_array()) {
+        // Find Percent metrics (prefer 5-hour then weekly) OR Balance + Spend metrics
+        let percent_metrics: Vec<&serde_json::Value> = metrics
+            .iter()
+            .filter(|m| m.get("Kind").and_then(|k| k.as_str()) == Some("Percent"))
+            .collect();
+        let balance = metrics
+            .iter()
+            .find(|m| m.get("Kind").and_then(|k| k.as_str()) == Some("Balance"));
+        let spend = metrics
+            .iter()
+            .find(|m| m.get("Kind").and_then(|k| k.as_str()) == Some("Spend"));
+
+        if let Some(bal) = balance {
+            let amt = bal.get("Amount").and_then(|a| a.as_f64()).unwrap_or(0.0);
+            let cur = bal.get("Currency").and_then(|c| c.as_str()).unwrap_or("CNY");
+            let sym = if cur == "CNY" { "¥" } else { "$" };
+            dst.plan_badge = if dst.plan_badge == "Idle" || dst.plan_badge == "Local" {
+                "API".to_string()
+            } else {
+                dst.plan_badge.clone()
+            };
+            dst.primary_label = bal
+                .get("Label")
+                .and_then(|l| l.as_str())
+                .unwrap_or("账户余额")
+                .to_string();
+            dst.primary_value = format!("{sym}{amt:.2}");
+            dst.primary_sub = cur.to_string();
+            dst.primary_frac = Some((amt as f32 / 100.0).clamp(0.05, 1.0));
+            dst.quota_fraction = dst.primary_frac;
+            if let Some(sp) = spend {
+                let sp_amt = sp.get("Amount").and_then(|a| a.as_f64()).unwrap_or(0.0);
+                dst.secondary_label = sp
+                    .get("Label")
+                    .and_then(|l| l.as_str())
+                    .unwrap_or("累计消费")
+                    .to_string();
+                dst.secondary_value = format!("{sym}{sp_amt:.2}");
+                dst.secondary_sub = "历史累计".to_string();
+                dst.secondary_frac = Some((sp_amt as f32 / (sp_amt as f32 + amt as f32).max(1.0)).clamp(0.08, 1.0));
+            }
+            dst.status_label = "实时余额".to_string();
+        } else if !percent_metrics.is_empty() {
+            // Pick short-window (5h) as primary if present, weekly as secondary
+            let m1 = percent_metrics
+                .iter()
+                .find(|m| m.get("Window").and_then(|w| w.as_i64()) == Some(300))
+                .or_else(|| percent_metrics.first())
+                .copied();
+            let m2 = percent_metrics
+                .iter()
+                .find(|m| m.get("Window").and_then(|w| w.as_i64()) == Some(10080))
+                .or_else(|| percent_metrics.get(1))
+                .copied();
+            if let Some(m) = m1 {
+                let pct = m.get("Percent").and_then(|p| p.as_f64()).unwrap_or(0.0).clamp(0.0, 100.0);
+                dst.primary_label = m
+                    .get("Label")
+                    .and_then(|l| l.as_str())
+                    .unwrap_or("5 小时窗口")
+                    .to_string();
+                dst.primary_value = format!("{pct:.0}%");
+                dst.primary_sub = format!("剩余 {:.0}%", (100.0 - pct).max(0.0));
+                dst.primary_frac = Some((pct / 100.0) as f32);
+                dst.quota_fraction = Some((pct / 100.0) as f32);
+                dst.status_label = "实时配额".to_string();
+            }
+            if let Some(m) = m2 {
+                let pct = m.get("Percent").and_then(|p| p.as_f64()).unwrap_or(0.0).clamp(0.0, 100.0);
+                dst.secondary_label = m
+                    .get("Label")
+                    .and_then(|l| l.as_str())
+                    .unwrap_or("每周配额")
+                    .to_string();
+                dst.secondary_value = format!("{pct:.0}%");
+                dst.secondary_sub = format!("剩余 {:.0}%", (100.0 - pct).max(0.0));
+                dst.secondary_frac = Some((pct / 100.0) as f32);
+            }
+        }
+    }
+
+    // Merge real daily per-model token usage from Days[]
+    if let Some(days) = src.get("Days").and_then(|d| d.as_array()) {
+        if !days.is_empty() {
+            let mut today_tok = 0u64;
+            let mut week_tok = 0u64;
+            let mut month_tok = 0u64;
+            let mut today_cost = 0.0f64;
+            let mut week_cost = 0.0f64;
+            let mut month_cost = 0.0f64;
+            let mut by_model: HashMap<String, (u64, f64)> = HashMap::new();
+            let newest_day = days
+                .iter()
+                .filter_map(|d| d.get("Day").and_then(|s| s.as_str()))
+                .max()
+                .unwrap_or("");
+            let newest_prefix = newest_day.get(..10).unwrap_or("");
+
+            for (idx, d) in days.iter().enumerate() {
+                let inp = d.get("Input").and_then(|x| x.as_u64()).unwrap_or(0);
+                let out_t = d.get("Output").and_then(|x| x.as_u64()).unwrap_or(0);
+                let cr = d.get("CacheRead").and_then(|x| x.as_u64()).unwrap_or(0);
+                let cw = d.get("CacheWrite").and_then(|x| x.as_u64()).unwrap_or(0);
+                let tot = inp + out_t + cr + cw;
+                let model = d
+                    .get("Model")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("Unknown")
+                    .to_string();
+                let (pi, po, pcr, pcw) = model_pricing_per_m(&model);
+                let cost = d.get("Cost").and_then(|c| c.as_f64()).unwrap_or_else(|| {
+                    (inp as f64 * pi + out_t as f64 * po + cr as f64 * pcr + cw as f64 * pcw)
+                        / 1_000_000.0
+                });
+                month_tok += tot;
+                month_cost += cost;
+                if idx < 7 {
+                    week_tok += tot;
+                    week_cost += cost;
+                }
+                if d.get("Day")
+                    .and_then(|s| s.as_str())
+                    .is_some_and(|s| !newest_prefix.is_empty() && s.starts_with(newest_prefix))
+                {
+                    today_tok += tot;
+                    today_cost += cost;
+                }
+                let e = by_model.entry(model).or_insert((0, 0.0));
+                e.0 += tot;
+                e.1 += cost;
+            }
+            if month_tok > dst.month_tokens {
+                dst.today_tokens = today_tok;
+                dst.week_tokens = week_tok;
+                dst.month_tokens = month_tok;
+                dst.today_cost_usd = today_cost;
+                dst.week_cost_usd = week_cost;
+                dst.month_cost_usd = month_cost;
+                dst.sessions_7d = dst.sessions_7d.max(days.len().min(30) as u32);
+                let mut rows: Vec<ModelUsageRow> = by_model
+                    .into_iter()
+                    .map(|(model, (tokens, cost_usd))| ModelUsageRow {
+                        model,
+                        tokens,
+                        cost_usd,
+                    })
+                    .collect();
+                rows.sort_by(|a, b| b.tokens.cmp(&a.tokens));
+                rows.truncate(4);
+                dst.top_models = rows;
+            }
+        }
     }
 }
 

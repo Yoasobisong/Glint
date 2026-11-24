@@ -67,22 +67,36 @@ pub fn draw(
         let ix = r.x + pad_x;
         let iw = (r.w - pad_x * 2.0).max(60.0);
 
-        // 1. Provider heading + plan badge pill
+        // 1. Provider heading + plan badge pill (exact DirectWrite text measurement, zero overlap in 4-col!)
+        let raw_badge = if !prov.plan_badge.is_empty() {
+            prov.plan_badge.as_str()
+        } else if prov.sessions_7d > 0 {
+            "Local"
+        } else {
+            "Idle"
+        };
+        let badge_txt = if iw < 175.0 && raw_badge == "Google AI Pro" {
+            "AI Pro"
+        } else {
+            raw_badge
+        };
+        let badge_w = (painter.measure_text_width(badge_txt, TextStyle::MicroCenter) + 12.0).clamp(34.0, 82.0);
+        let name_w = painter.measure_text_width(&prov.name, TextStyle::PageHeading);
+        let max_name_w = (iw - badge_w - 8.0).max(48.0);
         painter.draw_text(
             &prov.name,
             ix,
             r.y + 4.0,
-            iw - 46.0,
+            max_name_w,
             22.0,
             TextStyle::PageHeading,
             palette.text_primary.with_alpha(alpha),
         );
-        let badge_txt = if prov.sessions_7d > 0 { "Local" } else { "Idle" };
-        let bx = ix + (prov.name.chars().count() as f32 * 9.5 + 8.0).min(iw - 44.0);
+        let bx = (ix + name_w.min(max_name_w) + 6.0).min(ix + iw - badge_w);
         painter.stroke_round_rect(
             bx,
             r.y + 6.0,
-            38.0,
+            badge_w,
             17.0,
             5.0,
             0.75,
@@ -92,35 +106,56 @@ pub fn draw(
             badge_txt,
             bx,
             r.y + 6.0,
-            38.0,
+            badge_w,
             17.0,
             TextStyle::MicroCenter,
             palette.text_muted.with_alpha(alpha),
         );
 
-        // 2. Primary metric block (Today / 5h active window)
+        // 2. Primary metric block (BrimDeck live 5h quota / API balance OR local Today tokens)
         let y1 = r.y + 34.0;
+        let p1_label = if !prov.primary_label.is_empty() {
+            prov.primary_label.as_str()
+        } else {
+            "今日用量"
+        };
+        let p1_val = if !prov.primary_value.is_empty() {
+            prov.primary_value.clone()
+        } else {
+            format_tokens(prov.today_tokens)
+        };
+        let p1_sub = if !prov.primary_sub.is_empty() {
+            prov.primary_sub.clone()
+        } else {
+            format!("${:.2}", prov.today_cost_usd)
+        };
+        let today_frac = prov.primary_frac.unwrap_or_else(|| {
+            if prov.week_tokens > 0 {
+                (prov.today_tokens as f32 / prov.week_tokens as f32).clamp(0.03, 1.0)
+            } else {
+                prov.quota_fraction.unwrap_or(0.0)
+            }
+        });
         painter.draw_text(
-            "今日用量",
+            p1_label,
             ix,
             y1,
-            iw * 0.55,
+            iw * 0.62,
             16.0,
             TextStyle::Caption,
             palette.text_secondary.with_alpha(alpha),
         );
         painter.draw_text(
             &prov.status_label,
-            ix + iw * 0.45,
+            ix + iw * 0.48,
             y1,
-            iw * 0.55,
+            iw * 0.52,
             16.0,
             TextStyle::MicroRight,
             palette.text_muted.with_alpha(alpha),
         );
-        let today_str = format_tokens(prov.today_tokens);
         painter.draw_text(
-            &today_str,
+            &p1_val,
             ix,
             y1 + 17.0,
             iw - 52.0,
@@ -128,16 +163,11 @@ pub fn draw(
             TextStyle::DisplayHero,
             palette.text_primary.with_alpha(alpha),
         );
-        let today_frac = if prov.week_tokens > 0 {
-            (prov.today_tokens as f32 / prov.week_tokens as f32).clamp(0.03, 1.0)
-        } else {
-            prov.quota_fraction.unwrap_or(0.0)
-        };
         painter.draw_text(
-            &format!("${:.2}", prov.today_cost_usd),
-            ix + iw - 54.0,
+            &p1_sub,
+            ix + iw - 62.0,
             y1 + 29.0,
-            54.0,
+            62.0,
             18.0,
             TextStyle::CaptionRight,
             palette.text_muted.with_alpha(alpha),
@@ -155,18 +185,37 @@ pub fn draw(
             );
         }
 
-        // 3. Secondary metric block (7-day rolling)
+        // 3. Secondary metric block (BrimDeck live weekly quota / cumulative spend OR local 7d rolling)
         let y2 = bar1_y + 18.0;
+        let p2_label = if !prov.secondary_label.is_empty() {
+            prov.secondary_label.as_str()
+        } else {
+            "近 7 日累计"
+        };
+        let p2_val = if !prov.secondary_value.is_empty() {
+            prov.secondary_value.clone()
+        } else {
+            format_tokens(prov.week_tokens)
+        };
+        let p2_sub = if !prov.secondary_sub.is_empty() {
+            prov.secondary_sub.clone()
+        } else {
+            format!("{} 会话", prov.sessions_7d)
+        };
+        let week_frac = prov
+            .secondary_frac
+            .or(prov.quota_fraction)
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
         painter.draw_text(
-            "近 7 日累计",
+            p2_label,
             ix,
             y2,
-            iw * 0.6,
+            iw * 0.65,
             16.0,
             TextStyle::Caption,
             palette.text_secondary.with_alpha(alpha),
         );
-        let week_frac = prov.quota_fraction.unwrap_or(0.0).clamp(0.0, 1.0);
         painter.draw_text(
             &format!("{:.0}%", week_frac * 100.0),
             ix + iw * 0.6,
@@ -177,7 +226,7 @@ pub fn draw(
             palette.text_muted.with_alpha(alpha),
         );
         painter.draw_text(
-            &format_tokens(prov.week_tokens),
+            &p2_val,
             ix,
             y2 + 17.0,
             iw - 52.0,
@@ -186,10 +235,10 @@ pub fn draw(
             palette.text_primary.with_alpha(alpha),
         );
         painter.draw_text(
-            &format!("{} 会话", prov.sessions_7d),
-            ix + iw - 64.0,
+            &p2_sub,
+            ix + iw - 70.0,
             y2 + 23.0,
-            64.0,
+            70.0,
             16.0,
             TextStyle::MicroRight,
             palette.text_muted.with_alpha(alpha),

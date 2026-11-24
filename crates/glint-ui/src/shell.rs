@@ -1,9 +1,19 @@
-use glint_core::{AppSnapshot, Color4, IslandState, PageKind, ThemePalette};
+use glint_core::{AppSnapshot, Color4, GlintConfig, IslandState, PageKind, ThemePalette};
 use glint_render::{DropletOrbUniform, IconKind, TextStyle, UiPainter, draw_audio_wave};
 use windows::Win32::Graphics::Direct2D::{ID2D1DeviceContext, ID2D1Factory1};
 
 use crate::state::{RectDip, SliderKind, UiAction, UiViewState};
 use crate::views;
+
+fn effective_orb_count(state: &IslandState, data: &AppSnapshot, config: &GlintConfig) -> usize {
+    if !config.agent_show_orbs {
+        return 0;
+    }
+    if state.expanded && !config.agent_expanded_vertical_orbs {
+        return 0;
+    }
+    data.agents.active_count().min(3)
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct IslandLayout {
@@ -146,15 +156,21 @@ pub fn compute_layout(state: &IslandState, active_agent_orbs: usize) -> IslandLa
 pub fn compute_orb_uniforms(
     state: &IslandState,
     data: &AppSnapshot,
+    config: &GlintConfig,
     scale: f32,
     time_sec: f32,
 ) -> [DropletOrbUniform; 3] {
     let mut out = [DropletOrbUniform::default(); 3];
+    let orb_n = effective_orb_count(state, data, config);
+    if orb_n == 0 {
+        return out;
+    }
     let active: Vec<_> = data
         .agents
         .sessions
         .iter()
         .filter(|s| s.phase.is_active())
+        .take(orb_n)
         .collect();
     if active.is_empty() {
         return out;
@@ -179,8 +195,14 @@ pub fn compute_orb_uniforms(
     out
 }
 
-pub fn hit_test_point(state: &IslandState, data: &AppSnapshot, x: f32, y: f32) -> bool {
-    let active_orbs = data.agents.active_count();
+pub fn hit_test_point(
+    state: &IslandState,
+    data: &AppSnapshot,
+    config: &GlintConfig,
+    x: f32,
+    y: f32,
+) -> bool {
+    let active_orbs = effective_orb_count(state, data, config);
     let layout = compute_layout(state, active_orbs);
     if layout.island.contains(x, y) {
         return true;
@@ -204,14 +226,15 @@ pub fn hit_test_point(state: &IslandState, data: &AppSnapshot, x: f32, y: f32) -
 pub fn handle_wheel(
     state: &mut IslandState,
     data: &AppSnapshot,
+    config: &GlintConfig,
     ui: &mut UiViewState,
     delta_steps: i32,
 ) {
     if state.expanded {
-        let layout = compute_layout(state, data.agents.active_count());
+        let layout = compute_layout(state, effective_orb_count(state, data, config));
         if let Some((hx, hy)) = ui.hovered_pt {
             if state.current_page == PageKind::Monitor
-                && ui.monitor_detail.is_none()
+                && config.monitor_show_processes
                 && views::monitor::process_list_rect(layout.body).contains(hx, hy)
             {
                 let max_scroll = data.monitor.top_cpu_procs.len().saturating_sub(7);
@@ -250,11 +273,12 @@ pub fn hit_test_drag(state: &IslandState, ui: &UiViewState, x: f32, y: f32) -> O
 pub fn hit_test_click(
     state: &IslandState,
     data: &AppSnapshot,
+    config: &GlintConfig,
     ui: &UiViewState,
     x: f32,
     y: f32,
 ) -> (UiAction, Option<SliderKind>) {
-    let active_orbs = data.agents.active_count();
+    let active_orbs = effective_orb_count(state, data, config);
     let layout = compute_layout(state, active_orbs);
 
     if active_orbs > 0 {
@@ -314,13 +338,27 @@ pub fn hit_test_click(
                 }
             }
             PageKind::Monitor => {
-                let act = views::monitor::hit_test(layout.body, x, y, &data.monitor, ui);
+                let act = views::monitor::hit_test(
+                    layout.body,
+                    x,
+                    y,
+                    &data.monitor,
+                    config.monitor_show_processes,
+                    ui,
+                );
                 if act != UiAction::None {
                     return (act, None);
                 }
             }
             PageKind::Hub => {
-                let act = views::hub::hit_test(layout.body, x, y, &data.hub, ui);
+                let act = views::hub::hit_test(
+                    layout.body,
+                    x,
+                    y,
+                    &data.hub,
+                    config.clipboard_layout,
+                    ui,
+                );
                 if act != UiAction::None {
                     return (act, None);
                 }
@@ -359,15 +397,18 @@ pub fn draw_island_ui(
     painter: &mut UiPainter<'_>,
     state: &IslandState,
     data: &AppSnapshot,
+    config: &GlintConfig,
     ui: &UiViewState,
     wave_color: Color4,
     time_sec: f32,
 ) {
+    let orb_limit = effective_orb_count(state, data, config);
     let active_agents: Vec<_> = data
         .agents
         .sessions
         .iter()
         .filter(|s| s.phase.is_active())
+        .take(orb_limit)
         .collect();
     let layout = compute_layout(state, active_agents.len());
     let palette = state.theme.palette();
@@ -394,7 +435,7 @@ pub fn draw_island_ui(
             &conduit_wave,
             Color4::from_hex(0x38D5FF, 1.0),
         );
-    } else if state.wave.opacity > 0.005 {
+    } else if config.audio_wave_enabled && state.wave.opacity > 0.005 {
         draw_audio_wave(
             factory,
             d2d,
@@ -408,10 +449,10 @@ pub fn draw_island_ui(
         );
     }
 
-    // 2. Collapsed pill BrimDeck compact telemetry strip (matches user screenshot!)
+    // 2. Collapsed pill BrimDeck compact telemetry strip (fully config-driven!)
     let pill_alpha = (1.0 - exp * 2.4).clamp(0.0, 1.0);
     if pill_alpha > 0.01 {
-        draw_collapsed_pill_content(painter, layout.island, state, data, &palette, pill_alpha);
+        draw_collapsed_pill_content(painter, layout.island, state, data, config, &palette, pill_alpha);
     }
 
     // 3. Expanded BrimDeck toolbar + smooth QuarticEase Out page cross-fade/slide
@@ -433,12 +474,12 @@ pub fn draw_island_ui(
             if from_alpha > 0.01 {
                 let mut r = layout.body;
                 r.x -= tr.direction * p * shift;
-                draw_page(painter, tr.from, r, data, &palette, ui, wave_color, is_glass, is_light, time_sec, from_alpha);
+                draw_page(painter, tr.from, r, data, config, &palette, ui, wave_color, is_glass, is_light, time_sec, from_alpha);
             }
             if to_alpha > 0.01 {
                 let mut r = layout.body;
                 r.x += tr.direction * (1.0 - p) * shift;
-                draw_page(painter, tr.to, r, data, &palette, ui, wave_color, is_glass, is_light, time_sec, to_alpha);
+                draw_page(painter, tr.to, r, data, config, &palette, ui, wave_color, is_glass, is_light, time_sec, to_alpha);
             }
         } else {
             draw_page(
@@ -446,6 +487,7 @@ pub fn draw_island_ui(
                 state.current_page,
                 layout.body,
                 data,
+                config,
                 &palette,
                 ui,
                 wave_color,
@@ -515,9 +557,24 @@ fn draw_collapsed_pill_content(
     r: RectDip,
     state: &IslandState,
     data: &AppSnapshot,
+    config: &GlintConfig,
     palette: &ThemePalette,
     alpha: f32,
 ) {
+    // Minimal Line indicator style: clean luminous center bar only
+    if state.line_mode && r.h <= 16.0 {
+        let bar_w = (r.w * 0.45).clamp(28.0, 90.0);
+        painter.fill_round_rect(
+            r.x + (r.w - bar_w) * 0.5,
+            r.y + (r.h - 3.0) * 0.5,
+            bar_w,
+            3.0,
+            1.5,
+            palette.text_secondary.with_alpha(0.55 * alpha),
+        );
+        return;
+    }
+
     let pad_x = if state.notch_mode { 22.0 } else { 12.0 };
     let cy = r.y + r.h * 0.5;
 
@@ -551,15 +608,27 @@ fn draw_collapsed_pill_content(
         return;
     }
 
-    // Priority 2: Compact telemetry strip matching user's real BrimDeck screenshot:
-    // [A ring] [C ring + %] [G ring + %] [M ring + ↓net] [Battery ring] [EQ dots] [Clock HH:mm:ss]
+    // Priority 2: Fully config-driven BrimDeck compact telemetry strip
     let mut x = r.x + pad_x;
     let ring_r = 7.5_f32;
     let track = palette.track.with_alpha(0.70 * alpha);
+    let clock_w = if config.compact_show_clock {
+        if config.compact_clock_seconds { 58.0_f32 } else { 42.0_f32 }
+    } else {
+        0.0
+    };
+    let max_x = r.x + r.w - pad_x - clock_w - 4.0;
 
     // 1. Quota mini ring (Antigravity / highest active provider)
-    if let Some(first_prov) = data.usage.providers.first() {
-        let qf = first_prov.quota_fraction.unwrap_or(0.15).clamp(0.05, 1.0);
+    if config.compact_show_quota
+        && x + 22.0 <= max_x
+        && let Some(first_prov) = data.usage.providers.first()
+    {
+        let qf = first_prov
+            .primary_frac
+            .or(first_prov.quota_fraction)
+            .unwrap_or(0.15)
+            .clamp(0.05, 1.0);
         painter.draw_ring(x + ring_r, cy, ring_r, 2.0, qf, track, first_prov.color.with_alpha(alpha));
         let letter = first_prov.name.chars().next().unwrap_or('A').to_string();
         painter.draw_text(
@@ -575,125 +644,138 @@ fn draw_collapsed_pill_content(
     }
 
     // 2. CPU mini ring (C) + percent
-    let cpu_col = if data.monitor.cpu_percent >= 85.0 {
-        palette.critical
-    } else if data.monitor.cpu_percent >= 65.0 {
-        palette.warning
-    } else {
-        Color4::from_hex(0x4ADE80, 1.0)
-    };
-    painter.draw_ring(
-        x + ring_r,
-        cy,
-        ring_r,
-        2.0,
-        (data.monitor.cpu_percent / 100.0).clamp(0.04, 1.0),
-        track,
-        cpu_col.with_alpha(alpha),
-    );
-    painter.draw_text(
-        "C",
-        x,
-        cy - 7.0,
-        ring_r * 2.0,
-        14.0,
-        TextStyle::MicroCenter,
-        palette.text_primary.with_alpha(0.9 * alpha),
-    );
-    x += ring_r * 2.0 + 4.0;
-    painter.draw_text(
-        &format!("{:.0}%", data.monitor.cpu_percent),
-        x,
-        r.y,
-        30.0,
-        r.h,
-        TextStyle::Caption,
-        palette.text_primary.with_alpha(0.92 * alpha),
-    );
-    x += 30.0;
+    if config.compact_show_cpu && x + 46.0 <= max_x {
+        let cpu_col = if data.monitor.cpu_percent >= 85.0 {
+            palette.critical
+        } else if data.monitor.cpu_percent >= 65.0 {
+            palette.warning
+        } else {
+            Color4::from_hex(0x4ADE80, 1.0)
+        };
+        painter.draw_ring(
+            x + ring_r,
+            cy,
+            ring_r,
+            2.0,
+            (data.monitor.cpu_percent / 100.0).clamp(0.04, 1.0),
+            track,
+            cpu_col.with_alpha(alpha),
+        );
+        painter.draw_text(
+            "C",
+            x,
+            cy - 7.0,
+            ring_r * 2.0,
+            14.0,
+            TextStyle::MicroCenter,
+            palette.text_primary.with_alpha(0.9 * alpha),
+        );
+        x += ring_r * 2.0 + 4.0;
+        painter.draw_text(
+            &format!("{:.0}%", data.monitor.cpu_percent),
+            x,
+            r.y,
+            30.0,
+            r.h,
+            TextStyle::Caption,
+            palette.text_primary.with_alpha(0.92 * alpha),
+        );
+        x += 30.0;
+    }
 
     // 3. GPU mini ring (G) + percent
-    let gpu_pct = data
-        .monitor
-        .gpus
-        .first()
-        .map(|g| g.util_percent)
-        .unwrap_or(data.monitor.gpu_percent);
-    painter.draw_ring(
-        x + ring_r,
-        cy,
-        ring_r,
-        2.0,
-        (gpu_pct / 100.0).clamp(0.04, 1.0),
-        track,
-        Color4::from_hex(0x4ADE80, alpha),
-    );
-    painter.draw_text(
-        "G",
-        x,
-        cy - 7.0,
-        ring_r * 2.0,
-        14.0,
-        TextStyle::MicroCenter,
-        palette.text_primary.with_alpha(0.9 * alpha),
-    );
-    x += ring_r * 2.0 + 4.0;
-    painter.draw_text(
-        &format!("{:.0}%", gpu_pct),
-        x,
-        r.y,
-        28.0,
-        r.h,
-        TextStyle::Caption,
-        palette.text_primary.with_alpha(0.92 * alpha),
-    );
-    x += 28.0;
+    if config.compact_show_gpu && x + 44.0 <= max_x {
+        let gpu_pct = data
+            .monitor
+            .gpus
+            .first()
+            .map(|g| g.util_percent)
+            .unwrap_or(data.monitor.gpu_percent);
+        painter.draw_ring(
+            x + ring_r,
+            cy,
+            ring_r,
+            2.0,
+            (gpu_pct / 100.0).clamp(0.04, 1.0),
+            track,
+            Color4::from_hex(0x4ADE80, alpha),
+        );
+        painter.draw_text(
+            "G",
+            x,
+            cy - 7.0,
+            ring_r * 2.0,
+            14.0,
+            TextStyle::MicroCenter,
+            palette.text_primary.with_alpha(0.9 * alpha),
+        );
+        x += ring_r * 2.0 + 4.0;
+        painter.draw_text(
+            &format!("{:.0}%", gpu_pct),
+            x,
+            r.y,
+            28.0,
+            r.h,
+            TextStyle::Caption,
+            palette.text_primary.with_alpha(0.92 * alpha),
+        );
+        x += 28.0;
+    }
 
-    // 4. Memory ring (M) + live net down
-    let mem_col = if data.monitor.mem_percent >= 88.0 {
-        palette.critical
-    } else if data.monitor.mem_percent >= 72.0 {
-        palette.warning
-    } else {
-        Color4::from_hex(0xA3E635, 1.0)
-    };
-    painter.draw_ring(
-        x + ring_r,
-        cy,
-        ring_r,
-        2.0,
-        (data.monitor.mem_percent / 100.0).clamp(0.04, 1.0),
-        track,
-        mem_col.with_alpha(alpha),
-    );
-    painter.draw_text(
-        "M",
-        x,
-        cy - 7.0,
-        ring_r * 2.0,
-        14.0,
-        TextStyle::MicroCenter,
-        palette.text_primary.with_alpha(0.9 * alpha),
-    );
-    x += ring_r * 2.0 + 5.0;
-    let net_txt = if data.monitor.net_down_kbps >= 1024.0 {
-        format!("↓{:.1}M", data.monitor.net_down_kbps / 1024.0)
-    } else {
-        format!("↓{:.0}K", data.monitor.net_down_kbps)
-    };
-    painter.draw_text(
-        &net_txt,
-        x,
-        r.y,
-        44.0,
-        r.h,
-        TextStyle::Caption,
-        Color4::from_hex(0x4ADE80, 0.92 * alpha),
-    );
-    x += 44.0;
+    // 4. Memory ring (M)
+    if config.compact_show_mem && x + 18.0 <= max_x {
+        let mem_col = if data.monitor.mem_percent >= 88.0 {
+            palette.critical
+        } else if data.monitor.mem_percent >= 72.0 {
+            palette.warning
+        } else {
+            Color4::from_hex(0xA3E635, 1.0)
+        };
+        painter.draw_ring(
+            x + ring_r,
+            cy,
+            ring_r,
+            2.0,
+            (data.monitor.mem_percent / 100.0).clamp(0.04, 1.0),
+            track,
+            mem_col.with_alpha(alpha),
+        );
+        painter.draw_text(
+            "M",
+            x,
+            cy - 7.0,
+            ring_r * 2.0,
+            14.0,
+            TextStyle::MicroCenter,
+            palette.text_primary.with_alpha(0.9 * alpha),
+        );
+        x += ring_r * 2.0 + 6.0;
+    }
 
-    // 5. Device battery ring (if any Bluetooth/laptop battery present)
-    if let Some(bat) = data.controls.batteries.first() {
+    // 5. Live Network Down speed
+    if config.compact_show_net && x + 42.0 <= max_x {
+        let net_txt = if data.monitor.net_down_kbps >= 1024.0 {
+            format!("↓{:.1}M", data.monitor.net_down_kbps / 1024.0)
+        } else {
+            format!("↓{:.0}K", data.monitor.net_down_kbps)
+        };
+        painter.draw_text(
+            &net_txt,
+            x,
+            r.y,
+            44.0,
+            r.h,
+            TextStyle::Caption,
+            Color4::from_hex(0x4ADE80, 0.92 * alpha),
+        );
+        x += 44.0;
+    }
+
+    // 6. Device battery ring (if any Bluetooth/laptop battery present)
+    if config.compact_show_battery
+        && x + 20.0 <= max_x
+        && let Some(bat) = data.controls.batteries.first()
+    {
         let bat_col = if bat.percent <= 20 {
             palette.warning
         } else {
@@ -717,10 +799,9 @@ fn draw_collapsed_pill_content(
         x += ring_r * 2.0 + 8.0;
     }
 
-    // 6. Subtle equalizer dots (when audio is silent; plasma wave takes over when audio plays!)
-    let clock_w = 56.0_f32;
+    // 7. Subtle equalizer dots (when audio is silent; plasma wave takes over when audio plays!)
     let clock_x = r.x + r.w - pad_x - clock_w;
-    if state.wave.opacity < 0.08 && clock_x - x >= 34.0 {
+    if config.audio_wave_enabled && state.wave.opacity < 0.08 && clock_x - x >= 34.0 {
         let dots_x = x + 2.0;
         let max_dots = (((clock_x - dots_x - 8.0) / 5.5).floor() as usize).min(6);
         for d in 0..max_dots {
@@ -733,26 +814,28 @@ fn draw_collapsed_pill_content(
         }
     }
 
-    // 7. Styled BrimDeck clock (HH:mm:ss in warm rose-lavender tint)
-    let clock_str = if !data.clock_hhmmss.is_empty() {
-        &data.clock_hhmmss
-    } else {
-        &data.clock_hhmm
-    };
-    let clock_col = if state.theme.is_light() {
-        Color4::from_hex(0x6D4AFF, alpha)
-    } else {
-        Color4::from_hex(0xEAA4C8, alpha)
-    };
-    painter.draw_text(
-        clock_str,
-        clock_x,
-        r.y,
-        clock_w,
-        r.h,
-        TextStyle::BodyRight,
-        clock_col,
-    );
+    // 8. Styled BrimDeck clock (HH:mm:ss or HH:mm, user-selectable color!)
+    if config.compact_show_clock {
+        let clock_str = if config.compact_clock_seconds && !data.clock_hhmmss.is_empty() {
+            &data.clock_hhmmss
+        } else {
+            &data.clock_hhmm
+        };
+        let clock_col = if state.theme.is_light() && config.clock_color_hex == 0xEAA4C8 {
+            Color4::from_hex(0x6D4AFF, alpha)
+        } else {
+            Color4::from_hex(config.clock_color_hex, alpha)
+        };
+        painter.draw_text(
+            clock_str,
+            clock_x,
+            r.y,
+            clock_w,
+            r.h,
+            TextStyle::BodyRight,
+            clock_col,
+        );
+    }
 }
 
 fn draw_toolbar(
@@ -999,6 +1082,7 @@ fn draw_page(
     page: PageKind,
     area: RectDip,
     data: &AppSnapshot,
+    config: &GlintConfig,
     palette: &ThemePalette,
     ui: &UiViewState,
     wave_color: Color4,
@@ -1011,8 +1095,29 @@ fn draw_page(
         PageKind::Controls => {
             views::controls::draw(painter, area, &data.controls, &data.audio, palette, ui, is_glass, is_light, alpha)
         }
-        PageKind::Monitor => views::monitor::draw(painter, area, &data.monitor, palette, ui, is_glass, is_light, alpha),
-        PageKind::Hub => views::hub::draw(painter, area, &data.hub, palette, ui, is_glass, is_light, alpha),
+        PageKind::Monitor => views::monitor::draw(
+            painter,
+            area,
+            &data.monitor,
+            palette,
+            config.monitor_palette,
+            config.monitor_show_processes,
+            ui,
+            is_glass,
+            is_light,
+            alpha,
+        ),
+        PageKind::Hub => views::hub::draw(
+            painter,
+            area,
+            &data.hub,
+            palette,
+            config.clipboard_layout,
+            ui,
+            is_glass,
+            is_light,
+            alpha,
+        ),
         PageKind::Usage => views::usage::draw(painter, area, &data.usage, palette, ui, alpha),
         PageKind::Agents => views::agents::draw(painter, area, &data.agents, palette, ui, is_glass, is_light, time_sec, alpha),
         PageKind::Assistant => views::assistant::draw(painter, area, palette, alpha),

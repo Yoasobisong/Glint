@@ -7,11 +7,11 @@ pub mod physics;
 pub mod theme;
 pub mod usage;
 
-pub use agents::scan_local_agents;
+pub use agents::{scan_local_agents, scan_local_agents_with_config};
 pub use assistant::{AssistantHistoryItem, UnconfiguredVoiceProvider, VoiceProvider, VoiceState};
-pub use config::GlintConfig;
+pub use config::{ClipLayoutKind, CompactStyle, GlintConfig, MonitorPaletteKind};
 pub use island::{IslandMetrics, IslandState, PageKind, PageTransition};
 pub use models::*;
 pub use physics::{ClickRipple, Spring1D, WaveDissolveState, quartic_ease_out};
 pub use theme::{Color4, ThemeKind, ThemePalette};
-pub use usage::{format_tokens, scan_local_usage};
+pub use usage::{format_tokens, scan_local_usage, scan_local_usage_with_config};

@@ -45,6 +45,7 @@ name = "glint-ui"
 version = "0.1.0"
 dependencies = [
  "glint-core",
+ "glint-platform",
  "glint-render",
  "windows",
 ]

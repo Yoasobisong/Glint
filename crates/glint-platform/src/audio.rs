@@ -6,13 +6,19 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
+use windows::Storage::Streams::{DataReader, InputStreamOptions};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+    WICBitmapInterpolationModeFant, WICDecodeMetadataCacheOnDemand,
+};
 use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
 use windows::Win32::Media::Audio::{
     IMMDeviceEnumerator, MMDeviceEnumerator, eCapture, eConsole, eRender,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, STGM_READ,
+    CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+    CoUninitialize, STGM_READ,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     KEYEVENTF_KEYUP, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, keybd_event,
@@ -25,6 +31,10 @@ struct SmtcInfo {
     title: String,
     artist: String,
     source_app: String,
+    cover_key: String,
+    cover_w: u32,
+    cover_h: u32,
+    cover_bgra: Option<Vec<u8>>,
 }
 
 /// Native Windows Core Audio (WASAPI) + real WinRT SMTC media metadata + Microphone mute controller.
@@ -157,6 +167,9 @@ impl AudioBackend {
             } else {
                 "系统媒体".to_string()
             },
+            cover_w: smtc.cover_w,
+            cover_h: smtc.cover_h,
+            cover_bgra: smtc.cover_bgra,
         }
     }
 
@@ -239,7 +252,11 @@ fn spawn_smtc_read(slot: Arc<Mutex<SmtcInfo>>) {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
-        let info = read_smtc_once().unwrap_or_default();
+        let prev = slot
+            .lock()
+            .map(|g| (g.cover_key.clone(), g.cover_w, g.cover_h, g.cover_bgra.clone()))
+            .unwrap_or_default();
+        let info = read_smtc_once(&prev.0, prev.1, prev.2, prev.3).unwrap_or_default();
         if let Ok(mut g) = slot.lock() {
             *g = info;
         }
@@ -249,7 +266,12 @@ fn spawn_smtc_read(slot: Arc<Mutex<SmtcInfo>>) {
     });
 }
 
-fn read_smtc_once() -> windows::core::Result<SmtcInfo> {
+fn read_smtc_once(
+    prev_key: &str,
+    prev_w: u32,
+    prev_h: u32,
+    prev_bgra: Option<Vec<u8>>,
+) -> windows::core::Result<SmtcInfo> {
     let mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()?.get()?;
     let session = mgr.GetCurrentSession()?;
     let pb = session.GetPlaybackInfo()?;
@@ -260,13 +282,86 @@ fn read_smtc_once() -> windows::core::Result<SmtcInfo> {
     let props = session.TryGetMediaPropertiesAsync()?.get()?;
     let title = props.Title()?.to_string();
     let artist = props.Artist()?.to_string();
+    let key = format!("{title}\0{artist}\0{source_app}");
+    let (cover_w, cover_h, cover_bgra) = if !title.is_empty() && key == prev_key && prev_bgra.is_some() {
+        (prev_w, prev_h, prev_bgra)
+    } else if let Ok(thumb_ref) = props.Thumbnail() {
+        decode_smtc_thumbnail(&thumb_ref).unwrap_or((0, 0, None))
+    } else {
+        (0, 0, None)
+    };
     Ok(SmtcInfo {
         has_session: !title.is_empty(),
         playing,
         title,
         artist,
         source_app,
+        cover_key: key,
+        cover_w,
+        cover_h,
+        cover_bgra,
     })
+}
+
+fn decode_smtc_thumbnail(
+    thumb_ref: &windows::Storage::Streams::IRandomAccessStreamReference,
+) -> Option<(u32, u32, Option<Vec<u8>>)> {
+    let stream = thumb_ref.OpenReadAsync().ok()?.get().ok()?;
+    let size = stream.Size().ok()?;
+    if size == 0 || size > 4 * 1024 * 1024 {
+        return None;
+    }
+    let reader = DataReader::CreateDataReader(&stream).ok()?;
+    let _ = reader.SetInputStreamOptions(InputStreamOptions::ReadAhead);
+    let loaded = reader.LoadAsync(size as u32).ok()?.get().ok()?;
+    if loaded == 0 {
+        return None;
+    }
+    let mut raw = vec![0u8; loaded as usize];
+    reader.ReadBytes(&mut raw).ok()?;
+    decode_image_bytes_to_pbgra(&raw, 96)
+}
+
+/// Decodes PNG/JPEG/BMP/WebP bytes via Windows Imaging Component (WIC) into scaled premultiplied BGRA.
+fn decode_image_bytes_to_pbgra(bytes: &[u8], max_side: u32) -> Option<(u32, u32, Option<Vec<u8>>)> {
+    unsafe {
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let wic_stream = factory.CreateStream().ok()?;
+        wic_stream.InitializeFromMemory(bytes).ok()?;
+        let decoder = factory
+            .CreateDecoderFromStream(&wic_stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+            .ok()?;
+        let frame = decoder.GetFrame(0).ok()?;
+        let (mut w, mut h) = (0u32, 0u32);
+        frame.GetSize(&mut w, &mut h).ok()?;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let scale = (max_side as f32 / w.max(h) as f32).min(1.0);
+        let dw = ((w as f32 * scale).round() as u32).max(1);
+        let dh = ((h as f32 * scale).round() as u32).max(1);
+
+        let scaler = factory.CreateBitmapScaler().ok()?;
+        scaler
+            .Initialize(&frame, dw, dh, WICBitmapInterpolationModeFant)
+            .ok()?;
+        let converter = factory.CreateFormatConverter().ok()?;
+        converter
+            .Initialize(
+                &scaler,
+                &GUID_WICPixelFormat32bppPBGRA,
+                windows::Win32::Graphics::Imaging::WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                windows::Win32::Graphics::Imaging::WICBitmapPaletteTypeCustom,
+            )
+            .ok()?;
+        let stride = dw * 4;
+        let mut pixels = vec![0u8; (stride * dh) as usize];
+        converter.CopyPixels(std::ptr::null(), stride, &mut pixels).ok()?;
+        Some((dw, dh, Some(pixels)))
+    }
 }
 
 fn clean_app_name(aumid: &str) -> String {

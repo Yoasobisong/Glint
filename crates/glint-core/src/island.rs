@@ -102,6 +102,8 @@ pub struct IslandState {
     pub hovered: bool,
     pub music_page_enabled: bool,
     pub notch_mode: bool,
+    pub line_mode: bool,
+    pub collapsed_width_dip: f32,
     pub current_page: PageKind,
     pub transition: Option<PageTransition>,
 
@@ -148,6 +150,8 @@ impl IslandState {
             hovered: false,
             music_page_enabled,
             notch_mode: false,
+            line_mode: false,
+            collapsed_width_dip: Self::COLLAPSED_WIDTH,
             current_page: PageKind::Controls,
             transition: None,
             width_spring: Spring1D::new(Self::COLLAPSED_WIDTH, 420.0, 36.0),
@@ -199,12 +203,19 @@ impl IslandState {
         }
     }
 
+    pub fn apply_compact_style(&mut self, style: crate::config::CompactStyle, width_dip: f32) {
+        self.notch_mode = style == crate::config::CompactStyle::Notch;
+        self.line_mode = style == crate::config::CompactStyle::Line;
+        self.collapsed_width_dip = width_dip.clamp(220.0, 460.0);
+        self.sync_geometry_targets();
+    }
+
     pub fn metrics(&self) -> IslandMetrics {
-        let w = self.width_spring.value.max(120.0);
-        let h = self.height_spring.value.max(30.0);
-        let r_bot = self.radius_spring.value.clamp(12.0, h * 0.5);
+        let w = self.width_spring.value.max(80.0);
+        let h = self.height_spring.value.max(4.0);
+        let r_bot = self.radius_spring.value.clamp(2.0, h * 0.5);
         let r_top = if self.notch_mode { 0.0 } else { r_bot };
-        let shoulder_dip = if self.notch_mode { 16.0 } else { 0.0 };
+        let shoulder_dip = if self.notch_mode && !self.line_mode { 16.0 } else { 0.0 };
         let t = ((h - 92.0) / 168.0).clamp(0.0, 1.0);
         let tall = t * t * (3.0 - 2.0 * t);
         IslandMetrics {
@@ -366,10 +377,14 @@ impl IslandState {
             self.width_spring.set_target(w);
             self.height_spring.set_target(h);
             self.radius_spring.set_target(Self::EXPANDED_RADIUS);
+        } else if self.line_mode {
+            self.width_spring.set_target(120.0);
+            self.height_spring.set_target(5.0);
+            self.radius_spring.set_target(2.5);
         } else {
             let hover_boost = if self.hovered { 12.0 } else { 0.0 };
             self.width_spring
-                .set_target(Self::COLLAPSED_WIDTH + hover_boost);
+                .set_target(self.collapsed_width_dip.clamp(220.0, 460.0) + hover_boost);
             self.height_spring
                 .set_target(Self::COLLAPSED_HEIGHT + if self.hovered { 2.0 } else { 0.0 });
             self.radius_spring.set_target(Self::COLLAPSED_RADIUS);

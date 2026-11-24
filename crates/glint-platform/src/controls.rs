@@ -2,7 +2,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use glint_core::{ControlSnapshot, DeviceBattery, PowerPlan};
+use glint_core::{AgentProvider, ControlSnapshot, DeviceBattery, PowerPlan};
 use windows::Networking::Connectivity::NetworkInformation;
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     DIGCF_ALLCLASSES, DIGCF_PRESENT, SP_DEVINFO_DATA, SetupDiDestroyDeviceInfoList,
@@ -15,19 +15,22 @@ use windows::Win32::Devices::Display::{
 use windows::Win32::Devices::Properties::{
     DEVPKEY_Device_FriendlyName, DEVPROPKEY, DEVPROPTYPE,
 };
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Foundation::{BOOL, HLOCAL, HWND, LPARAM, LocalFree, POINT};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Power::{
     ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, GetSystemPowerStatus,
-    SYSTEM_POWER_STATUS, SetThreadExecutionState,
+    PowerGetActiveScheme, SYSTEM_POWER_STATUS, SetThreadExecutionState,
 };
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_SZ, RegCloseKey, RegDeleteValueW,
     RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetSystemMetrics, GetWindowTextW, IsIconic, IsWindowVisible, SM_CMONITORS,
+    SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
+};
 use windows::core::{GUID, PCWSTR, w};
 
 const PERSONALIZE_KEY: PCWSTR =
@@ -43,6 +46,7 @@ struct AsyncDeviceInfo {
 
 pub struct SystemControls {
     keep_awake: bool,
+    keep_awake_until: Option<Instant>,
     airplane_on: bool,
     hotspot_on: bool,
     projection_idx: usize,
@@ -59,13 +63,17 @@ impl Default for SystemControls {
         let async_info = Arc::new(Mutex::new(AsyncDeviceInfo::default()));
         spawn_device_poll(Arc::clone(&async_info));
         let (bri, bri_ok) = read_ddc_brightness().unwrap_or((80, false));
+        let monitors = unsafe { GetSystemMetrics(SM_CMONITORS) };
+        let initial_proj = if monitors >= 2 { 2 } else { 0 };
+        let initial_plan = read_active_power_plan().unwrap_or(PowerPlan::Balanced);
         Self {
             keep_awake: false,
+            keep_awake_until: None,
             airplane_on: false,
             hotspot_on: false,
-            projection_idx: 0,
+            projection_idx: initial_proj,
             screen_timeout_idx: 0,
-            power_plan: PowerPlan::Balanced,
+            power_plan: initial_plan,
             brightness: bri,
             brightness_supported: bri_ok,
             async_info,
@@ -89,6 +97,27 @@ impl SystemControls {
         if self.last_async_poll.elapsed() >= Duration::from_secs(12) {
             self.last_async_poll = Instant::now();
             spawn_device_poll(Arc::clone(&self.async_info));
+            if let Some(plan) = read_active_power_plan() {
+                self.power_plan = plan;
+            }
+        }
+
+        // Auto-expire timed keep-awake when deadline passes
+        let mut keep_awake_remaining_min = None;
+        if self.keep_awake {
+            if let Some(until) = self.keep_awake_until {
+                let now = Instant::now();
+                if now >= until {
+                    self.keep_awake = false;
+                    self.keep_awake_until = None;
+                    unsafe {
+                        let _ = SetThreadExecutionState(ES_CONTINUOUS);
+                    }
+                } else {
+                    let rem_secs = until.duration_since(now).as_secs();
+                    keep_awake_remaining_min = Some(((rem_secs + 59) / 60).max(1) as u32);
+                }
+            }
         }
 
         let mut batteries = Vec::new();
@@ -127,6 +156,7 @@ impl SystemControls {
             brightness_supported: self.brightness_supported,
             dark_mode_on: read_windows_dark_mode(),
             keep_awake: self.keep_awake,
+            keep_awake_remaining_min,
             airplane_on: self.airplane_on,
             hotspot_on: self.hotspot_on,
             projection_label: PROJECTION_LABELS[self.projection_idx].to_string(),
@@ -207,7 +237,16 @@ impl SystemControls {
     }
 
     pub fn toggle_keep_awake(&mut self) -> bool {
+        self.toggle_keep_awake_for(0)
+    }
+
+    pub fn toggle_keep_awake_for(&mut self, minutes: u32) -> bool {
         self.keep_awake = !self.keep_awake;
+        self.keep_awake_until = if self.keep_awake && minutes > 0 {
+            Some(Instant::now() + Duration::from_secs(minutes as u64 * 60))
+        } else {
+            None
+        };
         unsafe {
             if self.keep_awake {
                 let _ = SetThreadExecutionState(
@@ -486,4 +525,118 @@ fn read_windows_dark_mode() -> bool {
         let _ = RegCloseKey(hkey);
         if ok { val == 0 } else { true }
     }
+}
+
+fn read_active_power_plan() -> Option<PowerPlan> {
+    const GUID_SAVER: GUID = GUID::from_u128(0xa1841308_3541_4fab_bc81_f71556f20b4a);
+    const GUID_BALANCED: GUID = GUID::from_u128(0x381b4222_f694_41f0_9685_ff5bb260df2e);
+    const GUID_PERF: GUID = GUID::from_u128(0x8c5e7fda_e8bf_4a96_9a85_a6e23a8c635c);
+    const GUID_ULTIMATE: GUID = GUID::from_u128(0xe9a42b02_d5df_448d_aa00_03f14749eb61);
+
+    unsafe {
+        let mut active_ptr: *mut GUID = std::ptr::null_mut();
+        if PowerGetActiveScheme(None, &mut active_ptr).is_err() || active_ptr.is_null() {
+            return None;
+        }
+        let g = *active_ptr;
+        let _ = LocalFree(HLOCAL(active_ptr as *mut std::ffi::c_void));
+        if g == GUID_SAVER {
+            Some(PowerPlan::Saver)
+        } else if g == GUID_PERF {
+            Some(PowerPlan::Performance)
+        } else if g == GUID_ULTIMATE {
+            Some(PowerPlan::Ultimate)
+        } else if g == GUID_BALANCED {
+            Some(PowerPlan::Balanced)
+        } else {
+            Some(PowerPlan::Balanced)
+        }
+    }
+}
+
+/// Finds and focuses the best-matching IDE / terminal window for a running Agent session.
+pub fn activate_agent_window(provider: AgentProvider, directory: &str) -> bool {
+    struct SearchCtx {
+        needles: Vec<String>,
+        best_hwnd: HWND,
+        best_score: i32,
+    }
+
+    let mut needles = Vec::new();
+    let dir_clean = directory.trim().to_ascii_lowercase();
+    if !dir_clean.is_empty() && dir_clean != "antigravity" {
+        // Claude project dir names often look like "D--PRJ-Glint" -> extract tail token
+        if let Some(last) = dir_clean.rsplit(['-', '\\', '/']).find(|s| s.len() >= 2) {
+            needles.push(last.to_string());
+        }
+    }
+    match provider {
+        AgentProvider::Antigravity => {
+            needles.push("antigravity".to_string());
+            needles.push("agy".to_string());
+        }
+        AgentProvider::Claude => {
+            needles.push("claude".to_string());
+            needles.push("windows terminal".to_string());
+            needles.push("powershell".to_string());
+            needles.push("visual studio code".to_string());
+            needles.push("cursor".to_string());
+        }
+        AgentProvider::Codex => {
+            needles.push("codex".to_string());
+            needles.push("windows terminal".to_string());
+            needles.push("powershell".to_string());
+            needles.push("visual studio code".to_string());
+        }
+        AgentProvider::Dsh => {
+            needles.push("deepseek".to_string());
+            needles.push("windows terminal".to_string());
+        }
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() {
+                return BOOL(1);
+            }
+            let mut buf = [0u16; 256];
+            let len = GetWindowTextW(hwnd, &mut buf);
+            if len <= 0 {
+                return BOOL(1);
+            }
+            let title = String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase();
+            if title == "glint" || title.starts_with("glint ") {
+                return BOOL(1);
+            }
+            let ctx = &mut *(lparam.0 as *mut SearchCtx);
+            let mut score = 0i32;
+            for (i, needle) in ctx.needles.iter().enumerate() {
+                if title.contains(needle) {
+                    score += if i == 0 { 10 } else { 5 - (i as i32).min(4) };
+                }
+            }
+            if score > ctx.best_score {
+                ctx.best_score = score;
+                ctx.best_hwnd = hwnd;
+            }
+            BOOL(1)
+        }
+    }
+
+    let mut ctx = SearchCtx {
+        needles,
+        best_hwnd: HWND::default(),
+        best_score: 0,
+    };
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut ctx as *mut SearchCtx as isize));
+        if !ctx.best_hwnd.0.is_null() {
+            if IsIconic(ctx.best_hwnd).as_bool() {
+                let _ = ShowWindow(ctx.best_hwnd, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(ctx.best_hwnd);
+            return true;
+        }
+    }
+    false
 }
