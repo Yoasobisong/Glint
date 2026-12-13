@@ -1,0 +1,83 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build & Publish Windows x64 Release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        shell: pwsh
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: cargo build --release -p glint-app
+
+      - name: Package release assets
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "${{ inputs.tag }}" }
+          $dist = "dist"
+          $stage = Join-Path $dist "Glint-$tag-windows-x64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/release/glint.exe" (Join-Path $stage "glint.exe")
+          Copy-Item "README.md" (Join-Path $stage "README.md")
+
+          $zip = Join-Path $dist "Glint-$tag-windows-x64.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zip -Force
+          Copy-Item "target/release/glint.exe" (Join-Path $dist "glint.exe")
+
+          $hashes = @(
+            (Get-FileHash $zip -Algorithm SHA256),
+            (Get-FileHash (Join-Path $dist "glint.exe") -Algorithm SHA256)
+          ) | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" }
+          $hashes | Out-File -FilePath (Join-Path $dist "SHA256SUMS.txt") -Encoding ascii
+
+          echo "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: Glint ${{ env.RELEASE_TAG }}
+          generate_release_notes: true
+          body: |
+            ## Glint ${{ env.RELEASE_TAG }} (Windows x64)
+
+            原生 Rust + Direct3D 11 HLSL 液态玻璃 Windows 灵动岛桌面工具。
+
+            ### 主要功能
+            - **液态玻璃视觉引擎**：实时 HLSL 折射、边缘高光、物理流体形变与 3D Agent 悬浮球
+            - **控制中心**：Wi-Fi、蓝牙、亮度、音量、电源计划、外设电量环与一键唤起播放器
+            - **硬件监控**：CPU 分核拓扑、独立显卡 / 显存、内存、网速曲线、磁盘温度、功耗与进程排行
+            - **中转站 & LocalSend 局域网快传**：剪贴板历史、文件暂存与 GPU 液态流光传输管道
+            - **AI 用量看板 & Agent 悬浮球**：多供应商额度聚合、Claude / Codex / Antigravity 任务追踪
+            - **音乐与网易云 CDP 同步歌词**：收起态平滑自适应歌词 + 零 DLL 注入实时时间轴与倍速同步
+            - **内置全盘快速搜索（`Alt + Space`）**：多线程全盘索引 + 增量监听 + 中文输入法 + 即时计算器
+
+            ### 使用方法
+            下载下方 `glint.exe` 或 `Glint-${{ env.RELEASE_TAG }}-windows-x64.zip` 解压后直接双击运行即可（Windows 10 / 11 x64，无需安装运行库）。
+          files: |
+            dist/glint.exe
+            dist/Glint-*.zip
+            dist/SHA256SUMS.txt
