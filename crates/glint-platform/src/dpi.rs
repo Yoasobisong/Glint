@@ -21,6 +21,33 @@ pub struct MonitorGeometry {
     pub scale: f32,
 }
 
+#[derive(Debug,Clone)]
+pub struct DisplayInfo {pub id:String,pub name:String,pub device_name:String,pub geometry:MonitorGeometry,pub primary:bool}
+
+pub fn enumerate_displays()->Vec<DisplayInfo> {
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors,EnumDisplayDevicesW,HMONITOR,HDC,MONITORINFOEXW,DISPLAY_DEVICEW};
+    use windows::Win32::Foundation::{BOOL,LPARAM};
+    use windows::core::PCWSTR;
+    unsafe extern "system" fn callback(hmon:HMONITOR,_hdc:HDC,_rect:*mut RECT,data:LPARAM)->BOOL {
+        let displays=unsafe{&mut *(data.0 as *mut Vec<DisplayInfo>)};
+        let mut info=MONITORINFOEXW {monitorInfo:MONITORINFO{cbSize:std::mem::size_of::<MONITORINFOEXW>() as u32,..Default::default()},..Default::default()};
+        if !unsafe{GetMonitorInfoW(hmon,&mut info as *mut _ as *mut MONITORINFO)}.as_bool(){return BOOL(1);}
+        let length=info.szDevice.iter().position(|c|*c==0).unwrap_or(info.szDevice.len());let device_name=String::from_utf16_lossy(&info.szDevice[..length]);
+        let mut device=DISPLAY_DEVICEW{cb:std::mem::size_of::<DISPLAY_DEVICEW>() as u32,..Default::default()};
+        let found=unsafe{EnumDisplayDevicesW(PCWSTR(info.szDevice.as_ptr()),0,&mut device,0)}.as_bool();
+        let string=|chars:&[u16]|String::from_utf16_lossy(&chars[..chars.iter().position(|c|*c==0).unwrap_or(chars.len())]);
+        let identity=if found{string(&device.DeviceID)}else{String::new()};let label=if found{string(&device.DeviceString)}else{device_name.clone()};
+        let mut dx=96;let mut dy=96;let _=unsafe{GetDpiForMonitor(hmon,MDT_EFFECTIVE_DPI,&mut dx,&mut dy)};
+        let m=info.monitorInfo.rcMonitor;let w=info.monitorInfo.rcWork;let primary=info.monitorInfo.dwFlags&1!=0;
+        displays.push(DisplayInfo{id:if identity.is_empty(){device_name.clone()}else{identity},name:format!("{}{}",label,if primary{" · 主显示器"}else{""}),
+            device_name,primary,geometry:MonitorGeometry{work_left:w.left,work_top:w.top,work_right:w.right,work_bottom:w.bottom,
+                monitor_left:m.left,monitor_top:m.top,monitor_right:m.right,monitor_bottom:m.bottom,dpi:dx.max(96),scale:dx.max(96) as f32/96.0}});
+        BOOL(1)
+    }
+    let mut displays=Vec::new();unsafe{let _=EnumDisplayMonitors(None,None,Some(callback),LPARAM(&mut displays as *mut _ as isize));}
+    displays
+}
+
 impl MonitorGeometry {
     pub fn work_width(&self) -> i32 {
         (self.work_right - self.work_left).max(1)

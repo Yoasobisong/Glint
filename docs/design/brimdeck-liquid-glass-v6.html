@@ -1,0 +1,1516 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BrimDeck — 灵动饱满 iOS 26 液态玻璃 + 有机流体动效 (v6)</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    * { box-sizing: border-box; user-select: none; }
+    html, body {
+      margin: 0; padding: 0; min-height: 100vh;
+      background: #0d0f13; color: #f5f5f7;
+      font-family: "Segoe UI Variable", "PingFang SC", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    .stage-wrap {
+      position: relative; width: 100%; height: 576px; overflow: hidden;
+      background: #d5d2cc; cursor: grab;
+    }
+    .stage-wrap:active { cursor: grabbing; }
+    #glCanvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; z-index: 1; }
+
+    .stage-tip {
+      position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%);
+      z-index: 25; padding: 6px 14px; border-radius: 9999px;
+      background: rgba(14, 16, 20, 0.58); backdrop-filter: blur(12px);
+      border: 0.5px solid rgba(255,255,255,0.14);
+      color: rgba(255,255,255,0.88); font-size: 11.5px; pointer-events: none;
+    }
+
+    #islandOverlay { position: absolute; z-index: 10; overflow: hidden; pointer-events: auto; cursor: default; }
+    .drop-hit { position: absolute; z-index: 12; border-radius: 9999px; cursor: pointer; pointer-events: none; }
+    .drop-hit.live { pointer-events: auto; }
+
+    /* LocalSend Floating Action Pill */
+    #lsFloatToast {
+      position: absolute; z-index: 18;
+      left: 50%; transform: translateX(-50%) translateY(-10px) scale(0.95);
+      opacity: 0; pointer-events: none;
+      padding: 8px 12px 8px 15px; border-radius: 9999px;
+      background: rgba(10, 12, 16, 0.86);
+      backdrop-filter: blur(22px) saturate(165%);
+      border: 0.75px solid rgba(125,211,252,0.28);
+      box-shadow: 0 16px 38px -6px rgba(0,0,0,0.48), 0 0 26px -4px rgba(56,189,248,0.36);
+      display: flex; align-items: center; gap: 12px;
+      transition: opacity 0.28s ease, transform 0.44s cubic-bezier(0.22, 1.28, 0.36, 1);
+    }
+    #lsFloatToast.shown { opacity: 1; pointer-events: auto; transform: translateX(-50%) translateY(0) scale(1); }
+
+    /* Organic Soft Inner Cards (concentric rounded geometry, subtle lift on hover, NO stiff outlines) */
+    .g-card {
+      background: linear-gradient(180deg, rgba(255,255,255,0.068) 0%, rgba(255,255,255,0.028) 100%);
+      border: 0.5px solid rgba(255,255,255,0.08);
+      box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.11);
+      transition: background 0.25s ease, border-color 0.25s ease, transform 0.34s cubic-bezier(0.22, 1.32, 0.36, 1);
+    }
+    .g-card:hover {
+      background: linear-gradient(180deg, rgba(255,255,255,0.105) 0%, rgba(255,255,255,0.048) 100%);
+      border-color: rgba(255,255,255,0.15);
+      transform: translateY(-1px);
+    }
+
+    /* Concentric Rounded Top Pill Nav */
+    .top-rail {
+      position: relative; display: inline-flex; align-items: center; gap: 2px; padding: 3px;
+      border-radius: 9999px; background: rgba(255,255,255,0.065); border: 0.5px solid rgba(255,255,255,0.085);
+    }
+    #topThumb {
+      position: absolute; top: 3px; left: 3px; width: 32px; height: 26px; border-radius: 9999px;
+      background: rgba(255,255,255,0.16); border: 0.5px solid rgba(255,255,255,0.22);
+      box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.3);
+      transition: transform 0.42s cubic-bezier(0.22, 1.28, 0.36, 1);
+      pointer-events: none; z-index: 1;
+    }
+    .top-btn {
+      position: relative; z-index: 2; width: 32px; height: 26px; border-radius: 9999px;
+      border: none; background: transparent; color: rgba(255,255,255,0.52);
+      display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; transition: color 0.2s ease, transform 0.22s ease;
+    }
+    .top-btn:hover { color: rgba(255,255,255,0.88); }
+    .top-btn:active { transform: scale(0.9); }
+    .top-btn.active { color: #ffffff; }
+
+    /* Concentric corner collapse button (inspired by top-right ↙ button in user's iOS 26 photo!) */
+    .corner-pill-btn {
+      width: 30px; height: 30px; border-radius: 9999px;
+      background: rgba(255,255,255,0.08);
+      border: 0.5px solid rgba(255,255,255,0.14);
+      box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.22);
+      color: rgba(255,255,255,0.85);
+      display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; transition: all 0.26s cubic-bezier(0.22, 1.3, 0.36, 1);
+    }
+    .corner-pill-btn:hover { background: rgba(255,255,255,0.16); transform: scale(1.06); }
+    .corner-pill-btn:active { transform: scale(0.92); }
+
+    /* Page crossfade — leaves generous open crystal bottom lip (50px!) just like iOS 26 photo! */
+    .page-view {
+      position: absolute; inset: 0; padding: 6px 26px 52px;
+      opacity: 0; transform: translateY(6px) scale(0.988);
+      pointer-events: none;
+      transition: opacity 0.26s ease, transform 0.38s cubic-bezier(0.22, 1.15, 0.36, 1);
+    }
+    .page-view.active { opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; }
+
+    .v-slider {
+      position: relative; width: 66px; height: 150px; border-radius: 33px; overflow: hidden;
+      background: rgba(255,255,255,0.085); border: 0.5px solid rgba(255,255,255,0.12);
+      cursor: ns-resize; flex-shrink: 0;
+    }
+    .v-slider-fill {
+      position: absolute; left: 0; right: 0; bottom: 0;
+      background: linear-gradient(180deg, rgba(244,246,250,0.96), rgba(226,230,238,0.92));
+      transition: height 0.06s linear;
+    }
+    .cc-big-pill {
+      height: 71px; border-radius: 36px; padding: 0 18px;
+      display: flex; align-items: center; gap: 13px; cursor: pointer;
+      transition: all 0.28s cubic-bezier(0.22, 1.28, 0.36, 1);
+    }
+    .cc-big-pill.on {
+      background: linear-gradient(155deg, #2577ff 0%, #0a60ec 100%);
+      border: 0.5px solid rgba(145,200,255,0.45);
+      box-shadow: inset 0 1px 0.5px rgba(255,255,255,0.34), 0 8px 20px -6px rgba(10,100,255,0.45);
+    }
+    .cc-big-pill.off { background: rgba(255,255,255,0.065); border: 0.5px solid rgba(255,255,255,0.09); }
+    .cc-big-pill:active { transform: scale(0.96); }
+
+    .cc-sq {
+      height: 70px; border-radius: 24px; padding: 8px 6px;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2.5px;
+      cursor: pointer; background: rgba(255,255,255,0.055); border: 0.5px solid rgba(255,255,255,0.08);
+      transition: all 0.26s cubic-bezier(0.22, 1.28, 0.36, 1);
+    }
+    .cc-sq:hover { background: rgba(255,255,255,0.10); transform: translateY(-1px); }
+    .cc-sq:active { transform: scale(0.95); }
+    .cc-sq.on { background: rgba(255,255,255,0.18); border-color: rgba(255,255,255,0.30); }
+
+    .ast-switch {
+      position: relative; display: inline-flex; padding: 3px; border-radius: 9999px;
+      background: rgba(255,255,255,0.08); border: 0.5px solid rgba(255,255,255,0.10);
+    }
+    #astSwitchThumb {
+      position: absolute; top: 3px; left: 3px; width: 72px; height: 26px; border-radius: 9999px;
+      background: rgba(255,255,255,0.20); border: 0.5px solid rgba(255,255,255,0.24);
+      transition: transform 0.38s cubic-bezier(0.22, 1.26, 0.36, 1);
+    }
+    .ast-sw-btn {
+      position: relative; z-index: 2; width: 72px; height: 26px; border-radius: 9999px;
+      border: none; background: transparent; font-size: 12px; font-weight: 500;
+      color: rgba(255,255,255,0.58); cursor: pointer; transition: color 0.2s;
+    }
+    .ast-sw-btn.active { color: #ffffff; }
+
+    /* Director controls */
+    .director-wrap { max-width: 980px; margin: 14px auto 30px; padding: 0 18px; }
+    .director-card { background: #15171c; border: 1px solid rgba(255,255,255,0.08); border-radius: 20px; padding: 15px 18px; }
+    .d-btn {
+      padding: 5px 11px; border-radius: 9999px; font-size: 11.5px; font-weight: 500;
+      background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.09);
+      color: rgba(255,255,255,0.75); cursor: pointer; transition: all 0.22s;
+    }
+    .d-btn:hover { background: rgba(255,255,255,0.12); color: #fff; }
+    .d-btn.on { background: #fff; color: #0a0b0e; border-color: #fff; }
+    .param-range { accent-color: #38bdf8; height: 4px; cursor: pointer; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+  </style>
+</head>
+<body>
+
+  <!-- ==================== DESKTOP STAGE: PLUMP iOS 26 LIQUID PILL + SPRING PHYSICS ==================== -->
+  <div id="stageWrap" class="stage-wrap">
+    <canvas id="glCanvas"></canvas>
+
+    <!-- Exclusive Right Agent / Assistant Optical Droplet -->
+    <div id="rightHit" class="drop-hit" title="点击切换 Agent 4 种有机流体态" onclick="cycleAst()"></div>
+
+    <!-- LocalSend Floating Confirmation Pill -->
+    <div id="lsFloatToast">
+      <div class="flex items-center gap-2.5">
+        <span class="w-2.5 h-2.5 rounded-full bg-[#38bdf8] shadow-[0_0_12px_#38bdf8]"></span>
+        <div class="text-[12px]">
+          <span class="font-medium text-white">iPhone 16 Pro</span>
+          <span class="text-white/60 ml-1.5">请求发送 BrimDeck_Design.zip (42.8 MB)</span>
+        </div>
+      </div>
+      <div id="lsToastActions" class="flex items-center gap-1.5"></div>
+    </div>
+
+    <!-- Exact-Synced BrimDeck UI Overlay -->
+    <div id="islandOverlay">
+
+      <!-- COLLAPSED BAR -->
+      <div id="collapsedBar" class="absolute inset-0 flex items-center justify-between px-5 transition-opacity duration-200" style="opacity:0; pointer-events:none;">
+        <div id="compactDefault" class="w-full flex items-center justify-between gap-2.5 text-[12px]">
+          <div class="flex items-center gap-2.5">
+            <div class="flex items-center gap-1.5">
+              <svg width="20" height="20" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="2.4"/><circle cx="12" cy="12" r="9" fill="none" stroke="#c084fc" stroke-width="2.4" stroke-dasharray="56.5" stroke-dashoffset="48" stroke-linecap="round" transform="rotate(-90 12 12)"/><text x="12" y="15.5" text-anchor="middle" fill="#e5e7eb" font-size="9" font-weight="700">A</text></svg>
+              <span class="font-semibold text-[#1ea7ff] font-mono tabular-nums">¥9.33</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <svg width="20" height="20" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="2.4"/><circle cx="12" cy="12" r="9" fill="none" stroke="#4ade80" stroke-width="2.4" stroke-dasharray="56.5" stroke-dashoffset="40" stroke-linecap="round" transform="rotate(140 12 12)"/><text x="12" y="15.5" text-anchor="middle" fill="#e5e7eb" font-size="9" font-weight="700">C</text></svg>
+              <span class="text-white/90 font-mono tabular-nums">41°</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <svg width="20" height="20" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="2.4"/><circle cx="12" cy="12" r="9" fill="none" stroke="#4ade80" stroke-width="2.4" stroke-dasharray="56.5" stroke-dashoffset="50" stroke-linecap="round" transform="rotate(140 12 12)"/><text x="12" y="15.5" text-anchor="middle" fill="#e5e7eb" font-size="9" font-weight="700">G</text></svg>
+              <span class="text-white/90 font-mono tabular-nums">32°</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <svg width="20" height="20" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="2.4"/><circle cx="12" cy="12" r="9" fill="none" stroke="#a3e635" stroke-width="2.4" stroke-dasharray="56.5" stroke-dashoffset="30" stroke-linecap="round" transform="rotate(140 12 12)"/><text x="12" y="15.5" text-anchor="middle" fill="#e5e7eb" font-size="8.5" font-weight="700">M</text></svg>
+              <span class="text-[#4ade80] text-[11px]">↓</span>
+              <span class="text-white/90 font-mono tabular-nums">0.00K</span>
+            </div>
+            <svg width="21" height="21" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="2.2"/><circle cx="12" cy="12" r="9.5" fill="none" stroke="#22c55e" stroke-width="2.2" stroke-dasharray="59.7" stroke-dashoffset="18" stroke-linecap="round" transform="rotate(-90 12 12)"/><path d="M8 14v-2a4 4 0 0 1 8 0v2" fill="none" stroke="#fff" stroke-width="1.5"/><rect x="7" y="13" width="2.2" height="3.5" rx="1" fill="#fff"/><rect x="14.8" y="13" width="2.2" height="3.5" rx="1" fill="#fff"/></svg>
+          </div>
+          <div class="flex items-center gap-2.5">
+            <canvas id="compactDots" width="96" height="20" class="w-[48px] h-[10px]"></canvas>
+            <span id="cClock" class="font-mono tabular-nums font-semibold text-[13px] tracking-tight" style="background: linear-gradient(90deg, #fda4af 0%, #f0abfc 55%, #c084fc 100%); -webkit-background-clip: text; color: transparent;">13:26:12</span>
+          </div>
+        </div>
+
+        <div id="compactLs" class="w-full hidden items-center justify-between gap-3">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#7dd3fc" stroke-width="2" class="flex-shrink-0"><path d="M12 3v12m0 0l-4-4m4 4l4-4"/><path d="M5 17v2a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-2"/></svg>
+            <span class="text-[12.5px] font-medium text-white truncate">iPhone 16 Pro</span>
+            <span class="text-[11.5px] text-white/55 truncate">BrimDeck_Design.zip · 42.8 MB</span>
+          </div>
+          <div id="compactLsRight" class="flex items-center gap-1.5 flex-shrink-0"></div>
+        </div>
+      </div>
+
+      <!-- EXPANDED PANEL (PLUMP LIQUID PILL WITH OPEN CRYSTAL REFRACTING BOTTOM LIP!) -->
+      <div id="expandedPanel" class="w-full h-full flex flex-col transition-opacity duration-200">
+        <!-- Concentric Header -->
+        <div class="h-[48px] px-6 flex items-center justify-between flex-shrink-0">
+          <div class="top-rail" id="topRail">
+            <div id="topThumb"></div>
+            <button class="top-btn active" data-tab="controls" onclick="goTab('controls',0)" title="控制台"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 12 12 17 22 12"/><polyline points="2 17 12 22 22 17"/></svg></button>
+            <button class="top-btn" data-tab="monitor" onclick="goTab('monitor',1)" title="系统监控"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><polyline points="22 12 18 12 15 20 9 4 6 12 2 12"/></svg></button>
+            <button class="top-btn" data-tab="shelf" onclick="goTab('shelf',2)" title="剪贴板与文件中转"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg></button>
+            <button class="top-btn" data-tab="usage" onclick="goTab('usage',3)" title="AI 用量"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M3 17l6-6 4 4 8-8"/><path d="M17 7h4v4"/><line x1="6" y1="20" x2="6" y2="17"/><line x1="12" y1="20" x2="12" y2="15"/><line x1="18" y1="20" x2="18" y2="12"/></svg></button>
+            <button class="top-btn" data-tab="agents" onclick="goTab('agents',4)" title="Agent 监控"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="4" y="6" width="16" height="13" rx="3"/><line x1="12" y1="2" x2="12" y2="6"/><circle cx="9" cy="12" r="1" fill="currentColor"/><circle cx="15" cy="12" r="1" fill="currentColor"/><line x1="9" y1="15.5" x2="15" y2="15.5"/></svg></button>
+            <button class="top-btn relative" data-tab="assistant" onclick="goTab('assistant',5)" title="小助手"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M12 3l2 6.2L20 11l-6 1.8L12 19l-2-6.2L4 11l6-1.8L12 3z"/></svg><span class="w-1.5 h-1.5 rounded-full bg-[#3898ff] absolute top-1 right-1"></span></button>
+          </div>
+
+          <div id="topClock" class="text-[12px] text-white/55 font-medium tabular-nums">13:26</div>
+
+          <div class="flex items-center gap-2">
+            <button id="hdrLsChip" onclick="cycleLs()" class="hidden items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#0ea5e9]/22 border border-[#38bdf8]/45 text-[11px] font-mono tabular-nums text-[#bae6fd] shadow-[0_0_16px_rgba(56,189,248,0.4)] transition"></button>
+            <button id="hdrLocalSend" onclick="cycleLs()" class="hidden items-center gap-1.5 px-3 py-1 rounded-full bg-white/8 hover:bg-white/15 border border-white/10 text-[11.5px] text-white/90 transition"><span class="w-1.5 h-1.5 rounded-full bg-[#30D158]"></span><span>LocalSend</span></button>
+            <!-- Concentric iOS 26 corner collapse button (↙) -->
+            <button onclick="setMode('capsule')" class="corner-pill-btn" title="弹性收起">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M17 7L7 17M7 17h7M7 17v-7"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Content Viewport (sits comfortably inside the velvety obsidian zone; bottom ~50px is unobstructed crystal refracting lip!) -->
+        <div class="relative flex-1 overflow-hidden">
+
+          <!-- 0. 控制台 -->
+          <div id="view-controls" class="page-view active flex flex-col gap-2.5">
+            <div class="flex items-stretch gap-2.5 h-[150px]">
+              <div class="g-card rounded-[28px] w-[154px] p-3.5 flex flex-col justify-between flex-shrink-0">
+                <div class="flex items-start justify-between">
+                  <div class="w-11 h-11 rounded-[15px] bg-white/8 border border-white/10 flex items-center justify-center text-white/45"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></div>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.8)" stroke-width="1.8"><path d="M5 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-1"/><polygon points="12 15 17 21 7 21 12 15"/></svg>
+                </div>
+                <div class="text-[12px] font-medium text-white/80">未在播放</div>
+                <div class="flex items-center justify-between text-white/45">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/></svg>
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+                </div>
+              </div>
+              <div class="w-[158px] flex flex-col justify-between flex-shrink-0">
+                <div onclick="this.classList.toggle('on');this.classList.toggle('off');kickJelly()" class="cc-big-pill on">
+                  <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2"><path d="M5 12.55a11 11 0 0 1 14.08 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01"/></svg>
+                  <div><div class="text-[12.5px] font-semibold text-white">WLAN</div><div class="text-[10.5px] text-white/80">5G</div></div>
+                </div>
+                <div onclick="this.classList.toggle('on');this.classList.toggle('off');kickJelly()" class="cc-big-pill on">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2"><polyline points="6.5 6.5 17.5 17.5 12 23 12 1 17.5 6.5 6.5 17.5"/></svg>
+                  <div><div class="text-[12.5px] font-semibold text-white">蓝牙</div><div class="text-[10.5px] text-white/80">已连接 1 台</div></div>
+                </div>
+              </div>
+              <div class="flex gap-2.5 flex-shrink-0">
+                <div class="v-slider" onpointerdown="dragVert(event,'vBrightFill','vBrightTxt','vBrightIcon')">
+                  <div id="vBrightFill" class="v-slider-fill" style="height: 100%;"></div>
+                  <div id="vBrightTxt" class="relative z-10 text-center pt-3 text-[11px] font-semibold font-mono text-black/85">100%</div>
+                  <div id="vBrightIcon" class="absolute bottom-4 left-0 right-0 z-10 flex justify-center text-black/90"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4" fill="currentColor"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="4.22" y1="4.22" x2="6.34" y2="6.34"/><line x1="17.66" y1="17.66" x2="19.78" y2="19.78"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/><line x1="4.22" y1="19.78" x2="6.34" y2="17.66"/><line x1="17.66" y1="6.34" x2="19.78" y2="4.22"/></svg></div>
+                </div>
+                <div class="v-slider" onpointerdown="dragVert(event,'vVolFill','vVolTxt','vVolIcon')">
+                  <div id="vVolFill" class="v-slider-fill" style="height: 36%;"></div>
+                  <div id="vVolTxt" class="relative z-10 text-center pt-3 text-[11px] font-semibold font-mono text-white/90">35%</div>
+                  <div id="vVolIcon" class="absolute bottom-3 left-0 right-0 z-10 flex flex-col items-center gap-1.5 text-black/90"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="rgba(0,0,0,0.45)" stroke-width="2.4"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/></svg></div>
+                </div>
+              </div>
+              <div class="g-card rounded-[28px] flex-1 p-3 flex items-center justify-around">
+                <div class="flex flex-col items-center">
+                  <div class="relative w-11 h-11 flex items-center justify-center"><svg width="44" height="44" viewBox="0 0 48 48"><circle cx="24" cy="24" r="20" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="3.2"/><circle cx="24" cy="24" r="20" fill="none" stroke="#e2c288" stroke-width="3.2" stroke-dasharray="125.6" stroke-dashoffset="100" stroke-linecap="round" transform="rotate(-90 24 24)"/></svg><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" class="absolute"><rect x="7" y="3" width="10" height="18" rx="5"/><line x1="12" y1="7" x2="12" y2="10"/></svg></div>
+                  <div class="text-[13.5px] font-bold font-mono text-[#e8ca91] mt-1">20<span class="text-[10px] font-normal text-white/55">%</span></div>
+                  <div class="text-[9.5px] text-white/75">PRO 2 LIGHTSPEED</div>
+                </div>
+                <div class="flex flex-col items-center">
+                  <div class="relative w-11 h-11 flex items-center justify-center"><svg width="44" height="44" viewBox="0 0 48 48"><circle cx="24" cy="24" r="20" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="3.2"/><circle cx="24" cy="24" r="20" fill="none" stroke="#22c55e" stroke-width="3.2" stroke-dasharray="125.6" stroke-dashoffset="38" stroke-linecap="round" transform="rotate(-90 24 24)"/></svg><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" class="absolute"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="3.5" height="6" rx="1.5"/><rect x="17.5" y="14" width="3.5" height="6" rx="1.5"/></svg></div>
+                  <div class="text-[13.5px] font-bold font-mono text-white mt-1">70<span class="text-[10px] font-normal text-white/55">%</span></div>
+                  <div class="text-[9.5px] text-white/75">WH-CH720N</div>
+                </div>
+              </div>
+            </div>
+            <div class="flex items-stretch gap-2">
+              <div class="grid grid-cols-6 gap-2 flex-[1.55]">
+                <div onclick="this.classList.toggle('on')" class="cc-sq"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z"/></svg><span class="text-[10px] text-white/90">飞行模式</span><span class="text-[9px] text-white/45">已关闭</span></div>
+                <div onclick="this.classList.toggle('on')" class="cc-sq"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span class="text-[10px] text-white/90">移动热点</span><span class="text-[9px] text-white/45">已关闭</span></div>
+                <div onclick="this.classList.toggle('on')" class="cc-sq"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="4" width="20" height="13" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/></svg><span class="text-[10px] text-white/90">投影</span><span class="text-[9px] text-white/45">仅电脑</span></div>
+                <div onclick="this.classList.toggle('on')" class="cc-sq"><svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><span class="text-[10px] text-white/90">深色模式</span><span class="text-[9px] text-white/45">已关闭</span></div>
+                <div onclick="this.classList.toggle('on')" class="cc-sq"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 8h1a4 4 0 0 1 0 8h-1"/><path d="M2 8h16v9a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8z"/></svg><span class="text-[10px] text-white/90">保持唤醒</span><span class="text-[9px] text-white/45">已关闭</span></div>
+                <div onclick="this.classList.toggle('on')" class="cc-sq"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg><span class="text-[10px] text-white/90">麦克风</span><span class="text-[9px] text-white/45">未静音</span></div>
+              </div>
+              <div class="g-card rounded-[24px] px-3 py-2 flex-[0.82] flex flex-col justify-between">
+                <div class="flex items-center justify-between text-[10px]"><span class="text-white/80 font-medium">运行模式</span><span id="pwrLabel" class="text-white/50">卓越性能</span></div>
+                <div class="grid grid-cols-4 gap-1 p-0.5 rounded-full bg-white/6">
+                  <button onclick="setPowerMode(this,'节能模式')" class="pwr-btn py-1 rounded-full text-[10px] text-white/60">节能</button>
+                  <button onclick="setPowerMode(this,'平衡模式')" class="pwr-btn py-1 rounded-full text-[10px] text-white/60">平衡</button>
+                  <button onclick="setPowerMode(this,'高性能')" class="pwr-btn py-1 rounded-full text-[10px] text-white/60">性能</button>
+                  <button onclick="setPowerMode(this,'卓越性能')" class="pwr-btn py-1 rounded-full text-[10px] bg-white text-black font-semibold">卓越</button>
+                </div>
+              </div>
+              <div onclick="this.classList.toggle('on')" class="cc-sq w-[70px] flex-shrink-0"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="4" width="20" height="13" rx="2"/><circle cx="15.5" cy="11.5" r="3.5"/></svg><span class="text-[10px] text-white/90">自动息屏</span><span class="text-[9px] text-white/45">从不</span></div>
+            </div>
+          </div>
+
+          <!-- 1. 系统监控 -->
+          <div id="view-monitor" class="page-view grid grid-cols-12 gap-4">
+            <div class="col-span-7 flex flex-col justify-between py-0.5">
+              <div class="flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                  <svg width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="2.2"/><circle cx="12" cy="12" r="9.5" fill="none" stroke="#4ade80" stroke-width="2.2" stroke-dasharray="59.7" stroke-dashoffset="42" stroke-linecap="round" transform="rotate(140 12 12)"/><text x="12" y="15.5" text-anchor="middle" fill="#fff" font-size="9.5" font-weight="700">C</text></svg>
+                  <span class="text-[22px] font-bold font-mono tabular-nums text-white" id="mCpu">28<span class="text-[11px] font-normal text-white/60 ml-0.5">%</span></span>
+                  <span class="text-[11px] text-white/65 font-mono">35 °C</span>
+                  <canvas id="cpuSpark" width="140" height="24" class="w-[100px] h-[16px] ml-1"></canvas>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <svg width="20" height="20" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="2.2"/><circle cx="12" cy="12" r="9" fill="none" stroke="#4ade80" stroke-width="2.2" stroke-dasharray="56.5" stroke-dashoffset="51" stroke-linecap="round" transform="rotate(140 12 12)"/><text x="12" y="15.5" text-anchor="middle" fill="#fff" font-size="8.5" font-weight="700">G</text></svg>
+                  <span class="text-[17px] font-bold font-mono tabular-nums text-white">8<span class="text-[10px] font-normal text-white/60">%</span></span>
+                  <span class="text-[10.5px] text-white/60 font-mono">32 °C</span>
+                </div>
+              </div>
+              <div class="flex items-stretch gap-2 h-[64px]">
+                <div id="monCores" class="flex-1 grid grid-cols-16 gap-1 items-end"></div>
+                <div class="w-[52px] rounded-[12px] bg-white/6 border border-white/8 p-1.5 flex flex-col items-center justify-between"><span class="text-[10px] font-mono text-white/75">26%</span><div class="w-full h-[1.5px] bg-white/55 rounded-full"></div><div class="w-full h-1.5 rounded-full bg-[#4ade80]"></div></div>
+              </div>
+              <div class="space-y-1">
+                <div class="flex items-center gap-2 text-[11.5px]"><svg width="18" height="18" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="2.2"/><circle cx="12" cy="12" r="8.5" fill="none" stroke="#a3e635" stroke-width="2.2" stroke-dasharray="53.4" stroke-dashoffset="26" stroke-linecap="round" transform="rotate(140 12 12)"/><text x="12" y="15" text-anchor="middle" fill="#fff" font-size="8" font-weight="700">M</text></svg><span class="font-bold font-mono text-white">15.0</span><span class="text-white/45 font-mono">/ 31.8 GB</span></div>
+                <div class="h-2 rounded-full bg-white/8 overflow-hidden flex"><div class="h-full bg-[#84cc16] rounded-l-full" style="width:47%"></div><div class="h-full bg-[#65a30d]/55" style="width:48%"></div></div>
+                <div class="h-[2.5px] rounded-full bg-white/10 overflow-hidden"><div class="h-full bg-white/55" style="width:66%"></div></div>
+              </div>
+              <div class="flex items-center justify-between text-[11px] font-mono tabular-nums">
+                <div class="flex items-center gap-2"><span class="text-[#4ade80]">↓</span><b class="text-white">3</b><span class="text-white/50 text-[10px]">KB/s</span><canvas id="netDnSpark" width="60" height="16" class="w-[46px] h-[12px]"></canvas><span class="text-white/45 text-[10px]">30天 722 GB</span></div>
+                <div class="flex items-center gap-2"><span class="text-[#2dd4bf]">↑</span><b class="text-white">1</b><span class="text-white/50 text-[10px]">KB/s</span><canvas id="netUpSpark" width="60" height="16" class="w-[46px] h-[12px]"></canvas><span class="text-white/45 text-[10px]">30天 83.2 GB</span></div>
+              </div>
+              <div class="space-y-1 text-[11px] font-mono tabular-nums">
+                <div class="flex items-center gap-2"><span class="text-white/50 w-5">C:</span><span class="text-white font-semibold w-[82px]">251 <span class="text-white/45 font-normal">/ 399G</span></span><div class="flex-1 h-1.5 rounded-full bg-white/10 overflow-hidden"><div class="h-full bg-[#f59e0b] rounded-full" style="width:63%"></div></div><span class="text-white/80 w-9 text-right">27 °C</span></div>
+                <div class="flex items-center gap-2"><span class="text-white/50 w-5">D:</span><span class="text-white font-semibold w-[82px]">145 <span class="text-white/45 font-normal">/ 531G</span></span><div class="flex-1 h-1.5 rounded-full bg-white/10 overflow-hidden"><div class="h-full bg-[#4ade80] rounded-full" style="width:27%"></div></div><span class="text-white/80 w-9 text-right">27 °C</span></div>
+                <div class="flex items-center justify-between pt-0.5"><div class="flex items-center gap-1.5"><span class="text-[#4ade80]">⚡</span><b class="text-white">78</b><span class="text-white/55 text-[10px]">W 整机</span></div><span class="text-white/45 text-[10.5px]">均值 60 W</span></div>
+              </div>
+            </div>
+            <div class="col-span-5 flex flex-col">
+              <div class="flex justify-end mb-1"><div class="inline-flex p-0.5 rounded-full bg-white/8 text-[10.5px]"><button onclick="sortProc('cpu',this)" class="proc-sort px-2.5 py-0.5 rounded-full text-white/55">CPU</button><button onclick="sortProc('mem',this)" class="proc-sort px-2.5 py-0.5 rounded-full bg-white/18 text-white font-medium">内存</button></div></div>
+              <div id="procList" class="flex-1 flex flex-col justify-between text-[11px] font-mono tabular-nums"></div>
+            </div>
+          </div>
+
+          <!-- 2. 剪贴板与文件中转 -->
+          <div id="view-shelf" class="page-view grid grid-cols-12 gap-4">
+            <div class="col-span-7 flex flex-col pr-3 border-r border-white/10">
+              <div class="flex items-center justify-between mb-2">
+                <div class="flex items-center gap-3 text-[13px]"><span class="font-semibold text-white">剪贴板</span><span class="h-3 w-px bg-white/15"></span><span class="text-white font-medium border-b-2 border-[#0A84FF] pb-0.5">全部</span><span class="text-white/45">常用</span></div>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.45)" stroke-width="1.8"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+              </div>
+              <div class="grid grid-cols-3 gap-2.5 flex-1">
+                <div class="g-card rounded-[16px] overflow-hidden relative h-[92px] p-1.5 flex flex-col justify-end" style="background: linear-gradient(145deg,#101815,#0a0c10);"><div class="flex gap-1 items-end h-9 mb-3 px-1"><span class="flex-1 h-6 bg-[#4ade80]/80 rounded-t"></span><span class="flex-1 h-4 bg-[#4ade80]/60 rounded-t"></span><span class="flex-1 h-9 bg-[#a3e635]/85 rounded-t"></span><span class="flex-1 h-5 bg-[#4ade80]/70 rounded-t"></span><span class="flex-1 h-7 bg-[#4ade80]/75 rounded-t"></span></div><span class="absolute bottom-1.5 right-2 text-[9.5px] px-1.5 py-0.5 rounded bg-black/55 text-white/85">刚刚</span></div>
+                <div class="g-card rounded-[16px] overflow-hidden relative h-[92px] p-2" style="background: linear-gradient(145deg,#111622,#0b0d12);"><div class="flex gap-1.5 h-11"><div class="w-8 h-full rounded-lg bg-[#1d6ef5]"></div><div class="w-4 h-full rounded-full bg-white/90"></div><div class="flex-1 h-full rounded-lg bg-white/10"></div></div><span class="absolute bottom-1.5 right-2 text-[9.5px] px-1.5 py-0.5 rounded bg-black/55 text-white/85">刚刚</span></div>
+                <div class="g-card rounded-[16px] overflow-hidden relative h-[92px]" style="background: linear-gradient(180deg,#06080c 42%,#475569 72%,#2563eb 100%);"><div class="absolute bottom-0 right-0 w-1/2 h-8 bg-[#eab308]/80 rounded-tl-xl"></div><span class="absolute bottom-1.5 right-2 text-[9.5px] px-1.5 py-0.5 rounded bg-black/55 text-white/85">1 分钟前</span></div>
+                <div class="g-card rounded-[16px] p-2.5 h-[92px] flex flex-col justify-between"><div class="text-[10.5px] text-white/85 leading-snug line-clamp-3">针对这个项目，我需要你帮我想想优化方案，主要就是页面布局，毛玻...</div><div class="text-[9.5px] text-white/40 text-right">44 分钟前</div></div>
+                <div class="g-card rounded-[16px] p-2.5 h-[92px] flex flex-col justify-between"><div class="text-[10.5px] font-mono text-white/80 break-all leading-snug">sk-88cd87563fc04ad599b2172cee94ca1b</div><div class="text-[9.5px] text-white/45 flex items-center justify-end gap-1"><span>★</span><span>11月21日</span></div></div>
+              </div>
+            </div>
+            <div class="col-span-5 flex flex-col justify-between">
+              <div class="flex items-center justify-between"><span class="text-[13px] font-semibold text-white">文件中转</span><span id="shelfLsTag" class="text-[10.5px] text-white/45">岛底高能液面传导</span></div>
+              <div class="flex-1 flex flex-col items-center justify-center gap-2.5">
+                <div id="shelfIdleState" class="flex flex-col items-center gap-2.5">
+                  <div class="relative w-24 h-16 flex items-center justify-center">
+                    <div class="w-11 h-12 rounded-xl bg-white/6 border border-white/10 -rotate-12 -translate-x-5 absolute"></div>
+                    <div class="w-11 h-12 rounded-xl bg-white/6 border border-white/10 rotate-12 translate-x-5 absolute"></div>
+                    <div class="w-12 h-13 rounded-xl bg-white/10 border border-white/16 relative z-10 flex items-center justify-center"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="1.7"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></div>
+                  </div>
+                  <div class="text-[12px] text-white/50">把文件拖到这里</div>
+                </div>
+                <div id="shelfActiveCard" class="hidden w-full max-w-[250px] g-card rounded-[20px] p-3.5 relative overflow-hidden">
+                  <div id="shelfCardFill" class="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#38bdf8]/42 via-[#38bdf8]/16 to-transparent transition-all duration-100 pointer-events-none" style="height: 0%;"></div>
+                  <div class="relative z-10 flex items-center gap-3">
+                    <div class="w-10 h-10 rounded-xl bg-white/10 border border-white/20 flex items-center justify-center text-[#7dd3fc] flex-shrink-0"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div>
+                    <div class="min-w-0 flex-1"><div class="text-[12px] font-medium text-white truncate">BrimDeck_Design.zip</div><div id="shelfCardSub" class="text-[10.5px] text-white/60 mt-0.5">来自 iPhone 16 Pro · 42.8 MB</div></div>
+                  </div>
+                </div>
+              </div>
+              <div class="flex items-center justify-center gap-1.5">
+                <button onclick="setLs('asking')" class="px-2.5 py-1 rounded-full text-[10.5px] bg-white/8 hover:bg-white/16 text-white/85 transition">强汇聚请求</button>
+                <button onclick="setLs('transferring')" class="px-2.5 py-1 rounded-full text-[10.5px] bg-white/8 hover:bg-white/16 text-white/85 transition">液浪传导</button>
+                <button onclick="setLs('done')" class="px-2.5 py-1 rounded-full text-[10.5px] bg-white/8 hover:bg-white/16 text-white/85 transition">弹性落袋</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3. AI 用量 -->
+          <div id="view-usage" class="page-view grid grid-cols-2 gap-6 py-1">
+            <div class="flex flex-col justify-between pr-4 border-r border-white/10">
+              <div class="text-[16px] font-bold text-white">DeepSeek</div>
+              <div class="space-y-3 my-1">
+                <div><div class="flex justify-between text-[12px] text-white/55"><span>账户余额</span><span>充值 ›</span></div><div class="text-[28px] font-bold font-mono tabular-nums text-white mt-0.5">¥9.33 <span class="text-[12px] font-normal text-white/55">可用</span></div></div>
+                <div><div class="text-[12px] text-white/55">赠送余额</div><div class="text-[28px] font-bold font-mono tabular-nums text-white mt-0.5">¥0.00 <span class="text-[12px] font-normal text-white/55">可用</span></div></div>
+              </div>
+              <div class="pt-2.5 border-t border-white/10 space-y-1 text-[12px] font-mono tabular-nums">
+                <div class="flex justify-between"><span class="text-white/50">今日 <span class="text-white/85 ml-2">0</span></span><span class="text-white font-semibold">$0.00 <span class="text-white/40 ml-1">›</span></span></div>
+                <div class="flex justify-between"><span class="text-white/50">七日 <span class="text-white/85 ml-2">627.57M</span></span><span class="text-white font-semibold">$4.01+ <span class="text-white/40 ml-1">›</span></span></div>
+              </div>
+            </div>
+            <div class="flex flex-col justify-between pl-1">
+              <div class="flex items-center gap-2"><span class="text-[16px] font-bold text-white">Antigravity</span><span class="px-1.5 py-0.5 rounded-md bg-white/8 border border-white/12 text-[10px] text-white/70">Pro</span></div>
+              <div class="space-y-3 my-1">
+                <div><div class="text-[12px] text-white/55">Gemini 5 小时</div><div class="flex items-baseline justify-between mt-0.5"><div class="text-[28px] font-bold font-mono tabular-nums text-white">10.1% <span class="text-[12px] font-normal text-white/55">已用</span></div><span class="text-[11.5px] text-white/50">3 时 34 分后</span></div><div class="h-1.5 rounded-full bg-white/12 overflow-hidden mt-1.5"><div class="h-full rounded-full bg-gradient-to-r from-[#a855f7] to-[#c084fc]" style="width:10.1%"></div></div></div>
+                <div><div class="text-[12px] text-white/55">Gemini 每周</div><div class="flex items-baseline justify-between mt-0.5"><div class="text-[28px] font-bold font-mono tabular-nums text-white">2.9% <span class="text-[12px] font-normal text-white/55">已用</span></div><span class="text-[11.5px] text-white/50">6 天 22 时后</span></div><div class="h-1.5 rounded-full bg-white/12 overflow-hidden mt-1.5"><div class="h-full rounded-full bg-gradient-to-r from-[#a855f7] to-[#c084fc]" style="width:3.5%"></div></div></div>
+              </div>
+              <div class="pt-2.5 border-t border-white/10 space-y-1 text-[12px] font-mono tabular-nums">
+                <div class="flex justify-between"><span class="text-white/50">今日 <span class="text-white/85 ml-2">3.33M</span></span><span class="text-white font-semibold">$3.50 <span class="text-white/40 ml-1">›</span></span></div>
+                <div class="flex justify-between"><span class="text-white/50">七日 <span class="text-white/85 ml-2">3.33M</span></span><span class="text-white font-semibold">$3.50 <span class="text-white/40 ml-1">›</span></span></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4. Agent 监控 (Auto-morphs to sleek compact height!) -->
+          <div id="view-agents" class="page-view flex flex-col gap-2.5">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-2 text-[12px]"><span class="px-3 py-1 rounded-full bg-white/10 border border-white/14 text-white font-medium">Agent</span><span class="px-3 py-1 rounded-full bg-white/14 text-white font-medium">全部 2</span><span class="text-white/50 ml-1">进行中 1</span><span class="text-white/50 ml-2">1 已结束</span></div>
+              <div class="flex items-center gap-3.5 text-white/60 text-[13px]"><span class="text-[#34d399] font-mono">&lt;&gt;</span><span class="text-[#fb923c]">✳</span><span class="text-[#60a5fa]">↻</span><span class="text-white/55">✓✓</span><span class="text-white/55">⌖</span></div>
+            </div>
+            <div class="space-y-2">
+              <div class="g-card rounded-[20px] px-4 py-2.5 flex items-center justify-between gap-3">
+                <div class="flex items-center gap-3 min-w-0">
+                  <canvas id="agentMiniOrb" width="64" height="64" class="w-[32px] h-[32px] flex-shrink-0"></canvas>
+                  <div class="min-w-0"><div class="text-[12.5px] font-medium text-white truncate">重构 BrimDeck 饱满液态药丸与流体折射</div><div id="agentLiveSub" class="text-[10.5px] text-[#7cc4ff]">思考中 · 液态星云潮汐 · D:\PRJ\BrimDeck</div></div>
+                </div>
+                <span id="agentRateChip" class="text-[11px] font-mono text-[#7cc4ff]">68 tok/s</span>
+              </div>
+              <div class="g-card rounded-[20px] px-4 py-2.5 flex items-center justify-between gap-3">
+                <div class="flex items-center gap-3 min-w-0">
+                  <span class="w-7 h-7 rounded-full bg-[#c084fc]/25 border border-[#c084fc]/50 flex items-center justify-center text-[#d8b4fe] text-[10px] font-bold flex-shrink-0">‖</span>
+                  <div class="min-w-0"><div class="text-[12.5px] font-medium text-white/90 truncate">实测 BrimDeck 动画和圆形图标</div><div class="text-[10.5px] text-white/45">44 分钟前 · 用时 1:01 · System32</div></div>
+                </div>
+                <span class="text-[11px] text-white/45">状态未确认</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 5. 小助手 (办事 / 聊会儿) -->
+          <div id="view-assistant" class="page-view flex flex-col justify-between">
+            <div class="flex items-center justify-between mb-1.5">
+              <div class="flex items-center gap-2">
+                <span class="w-7 h-7 rounded-full bg-[#3898ff]/16 border border-[#3898ff]/35 flex items-center justify-center text-[#5cb3ff]"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l2 6.2L20 11l-6 1.8L12 19l-2-6.2L4 11l6-1.8L12 3z"/></svg></span>
+                <div><div class="text-[12.5px] font-semibold text-white leading-tight">小助手</div><div class="text-[10px] text-white/45">随时在这儿</div></div>
+              </div>
+              <div class="ast-switch"><div id="astSwitchThumb"></div><button class="ast-sw-btn active" onclick="setAstTab('work')">办事</button><button class="ast-sw-btn" onclick="setAstTab('chat')">聊会儿</button></div>
+              <div class="flex items-center gap-3 text-white/55 text-[14px]"><span>+</span><span>☰</span><span>···</span></div>
+            </div>
+
+            <div id="astWorkView" class="flex-1 flex flex-col justify-between">
+              <div class="flex items-center justify-between">
+                <div>
+                  <div class="text-[11px] text-white/50">少一点繁琐，多一点轻松</div>
+                  <div class="text-[22px] font-bold text-white tracking-tight leading-tight mt-0.5">想做什么，交给我。</div>
+                  <div id="astModeDesc" class="text-[11px] text-[#7dd3fc] mt-0.5">当前：思考态（液态极光潮汐）</div>
+                </div>
+                <div class="cursor-pointer" onclick="cycleAst()" title="点击切换有机流体态"><canvas id="assistantInnerOrb" width="140" height="140" class="w-[64px] h-[64px]"></canvas></div>
+              </div>
+              <div class="grid grid-cols-3 gap-2.5 my-1">
+                <div onclick="setAst('thinking')" class="g-card rounded-[20px] px-3.5 py-2.5 flex items-center gap-3 cursor-pointer"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3898ff" stroke-width="1.9"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg><div><div class="text-[12px] font-semibold text-white">选取内容</div><div class="text-[10px] text-white/45">围绕你正在看的</div></div></div>
+                <div onclick="setAst('replying')" class="g-card rounded-[20px] px-3.5 py-2.5 flex items-center gap-3 cursor-pointer"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3898ff" stroke-width="1.9"><path d="M5 8l6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg><div><div class="text-[12px] font-semibold text-white">截图翻译</div><div class="text-[10px] text-white/45">只翻译选中的范围</div></div></div>
+                <div onclick="setAst('tool')" class="g-card rounded-[20px] px-3.5 py-2.5 flex items-center gap-3 cursor-pointer"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3898ff" stroke-width="1.9"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg><div><div class="text-[12px] font-semibold text-white">交给 Agent</div><div class="text-[10px] text-white/45">让它接手具体工作</div></div></div>
+              </div>
+              <form onsubmit="submitWorkPrompt(event)" class="g-card rounded-[24px] px-4 py-2 flex flex-col justify-between h-[66px]">
+                <input id="workInput" type="text" placeholder="告诉我，想做什么..." class="bg-transparent border-none outline-none text-[12px] text-white placeholder:text-white/40 w-full" />
+                <div class="flex items-center justify-between">
+                  <div class="flex items-center gap-2"><span class="text-white/55 text-base leading-none">+</span><span class="px-2.5 py-0.5 rounded-full bg-white/8 border border-white/10 text-[11px] text-white/80">✦ 小助手</span></div>
+                  <div class="flex items-center gap-2"><span id="workStateHint" class="text-[11px] text-white/45">向我交代</span><button type="submit" class="w-6 h-6 rounded-full bg-[#e4e1ef] text-black flex items-center justify-center"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg></button></div>
+                </div>
+              </form>
+            </div>
+
+            <div id="astChatView" class="hidden flex-1 flex-col justify-between">
+              <div class="flex items-center justify-between text-[11.5px] pb-1 border-b border-white/8"><span class="text-white/80">你好啊</span><span class="text-white/45">关于我 ›</span></div>
+              <div class="flex-1 overflow-y-auto no-scrollbar py-2 space-y-2 text-[12px]">
+                <div><div class="text-[10px] text-white/40">你 · 21:07</div><div class="text-white/90 mt-0.5">你好啊</div></div>
+                <div><div class="text-[10px] text-white/40">小助手 · 21:07</div><div id="chatReply" class="text-white mt-0.5">你好！这会儿想聊点什么，还是有事情想让我帮你看一下？</div></div>
+              </div>
+              <form onsubmit="submitChatPrompt(event)" class="g-card rounded-[24px] px-4 py-2 flex flex-col justify-between h-[68px]">
+                <div><div class="text-[10px] text-white/40">续办：你好啊 · 小助手</div><input id="chatInput" type="text" placeholder="在呢，想聊点什么？" class="bg-transparent border-none outline-none text-[12px] text-white placeholder:text-white/45 w-full mt-0.5" /></div>
+                <div class="flex items-center justify-between"><div class="flex items-center gap-2"><span class="text-white/55">+</span><span class="px-2.5 py-0.5 rounded-full bg-white/8 text-[11px] text-white/80">✦ 小助手</span></div><div class="flex items-center gap-2"><span class="text-[11px] text-white/45">在呢</span><button type="submit" class="w-6 h-6 rounded-full bg-[#e4e1ef] text-black flex items-center justify-center"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg></button></div></div>
+              </form>
+            </div>
+          </div>
+
+        </div>
+      </div>
+    </div>
+
+    <div class="stage-tip">点击各页签感受「真弹簧流体形变」 · 在岛上滑动/点击触发液面微涟漪 · 拖动底层蓝/黄/紫卡片检验大圆角晶透底缘折射</div>
+  </div>
+
+  <!-- ==================== STUDIO DIRECTOR ==================== -->
+  <div class="director-wrap">
+    <div class="director-card space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div class="text-[13.5px] font-semibold text-white">v6：饱满大圆角液态药丸 + 真实弹簧弹性形变 + 有机流体 4 态 Agent + 物理液浪 LocalSend</div>
+          <div class="text-[11.5px] text-white/50 mt-0.5">对照你的实拍图彻底打破僵硬矩形框：大圆角（54px）饱满液滴轮廓、底部留白 50px 无遮挡晶透折射带、点击/切页全弹簧阻尼弹性</div>
+        </div>
+        <div class="flex gap-1.5 flex-wrap">
+          <button onclick="setGlassTint('smoked',this)" class="d-btn on tint-btn">iOS 烟熏晶底</button>
+          <button onclick="setGlassTint('clear',this)" class="d-btn tint-btn">纯水滴透视</button>
+          <span class="w-px h-5 bg-white/15 mx-0.5 self-center"></span>
+          <button onclick="setBgTheme('ios',this)" class="d-btn on bg-btn">iOS 浅色实景</button>
+          <button onclick="setBgTheme('grid',this)" class="d-btn bg-btn">文字折射检验图</button>
+          <button onclick="setBgTheme('dark',this)" class="d-btn bg-btn">深色桌面</button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2.5 border-t border-white/10">
+        <div>
+          <div class="text-[11px] text-white/45 mb-1.5">1. 形态（真实欠阻尼弹簧形变）</div>
+          <div class="flex gap-1.5">
+            <button onclick="setMode('capsule')" class="d-btn m-btn" data-m="capsule">收起胶囊</button>
+            <button onclick="setMode('notch')" class="d-btn m-btn" data-m="notch">顶边刘海</button>
+            <button onclick="setMode('expanded')" class="d-btn on m-btn" data-m="expanded">饱满展开岛</button>
+          </div>
+        </div>
+        <div>
+          <div class="text-[11px] text-white/45 mb-1.5">2. LocalSend 物理液浪传导（带底缘微形变）</div>
+          <div class="flex flex-wrap gap-1.5">
+            <button onclick="setLs('idle')" class="d-btn on l-btn" data-l="idle">空闲</button>
+            <button onclick="setLs('asking')" class="d-btn l-btn" data-l="asking">强汇聚请求</button>
+            <button onclick="setLs('transferring')" class="d-btn l-btn" data-l="transferring">液浪彗星传导</button>
+            <button onclick="setLs('done')" class="d-btn l-btn" data-l="done">弹性翡翠落袋</button>
+          </div>
+        </div>
+        <div>
+          <div class="text-[11px] text-white/45 mb-1.5">3. Agent 4 态有机流体（彻底告别死板线条）</div>
+          <div class="flex flex-wrap gap-1.5">
+            <button onclick="setAst('thinking')" class="d-btn on a-btn" data-a="thinking">思考(星云潮汐)</button>
+            <button onclick="setAst('tool')" class="d-btn a-btn" data-a="tool">工具(水银涡流)</button>
+            <button onclick="setAst('replying')" class="d-btn a-btn" data-a="replying">回复(丝绸声波)</button>
+            <button onclick="setAst('approval')" class="d-btn a-btn" data-a="approval">确认(心跳琥珀)</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 md:grid-cols-5 gap-3 pt-2.5 border-t border-white/10 text-[11px]">
+        <label class="flex flex-col gap-1"><span class="flex justify-between text-white/60"><span>折射强度</span><b id="vRefr" class="font-mono text-white">64</b></span><input type="range" min="15" max="120" value="64" class="param-range" oninput="OPT.refract=+this.value; document.getElementById('vRefr').textContent=this.value"></label>
+        <label class="flex flex-col gap-1"><span class="flex justify-between text-white/60"><span>倒角宽度</span><b id="vBW" class="font-mono text-white">36px</b></span><input type="range" min="12" max="64" value="36" class="param-range" oninput="OPT.bevelW=+this.value; document.getElementById('vBW').textContent=this.value+'px'"></label>
+        <label class="flex flex-col gap-1"><span class="flex justify-between text-white/60"><span>倒角深度</span><b id="vBD" class="font-mono text-white">1.05</b></span><input type="range" min="0.2" max="1.8" step="0.05" value="1.05" class="param-range" oninput="OPT.bevelD=+this.value; document.getElementById('vBD').textContent=(+this.value).toFixed(2)"></label>
+        <label class="flex flex-col gap-1"><span class="flex justify-between text-white/60"><span>雾度 frost</span><b id="vFrost" class="font-mono text-white">0.4px</b></span><input type="range" min="0" max="5" step="0.2" value="0.4" class="param-range" oninput="OPT.frost=+this.value; document.getElementById('vFrost').textContent=(+this.value).toFixed(1)+'px'"></label>
+        <label class="flex flex-col gap-1"><span class="flex justify-between text-white/60"><span>棱镜色散</span><b id="vAber" class="font-mono text-white">1.0</b></span><input type="range" min="0" max="2.5" step="0.1" value="1.0" class="param-range" oninput="OPT.aber=+this.value; document.getElementById('vAber').textContent=(+this.value).toFixed(1)"></label>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const OPT = { refract: 64, bevelW: 36, bevelD: 1.05, frost: 0.4, aber: 1.0, clearMode: 0 };
+
+    // True Under-Damped Second-Order Spring helper (gives real Apple Dynamic Island liquid jelly elasticity!)
+    function makeSpring(val) { return { p: val, v: 0 }; }
+    function stepSpring(sp, target, stiffness = 210, damping = 18.5, dt = 0.016) {
+      const f = (target - sp.p) * stiffness - sp.v * damping;
+      sp.v += f * dt;
+      sp.p += sp.v * dt;
+      return sp.p;
+    }
+
+    const S = {
+      mode: 'expanded', tab: 'controls', bgTheme: 'ios',
+      ls: 'idle', lsProg: 0, ast: 'thinking',
+      panX: 0, panY: 0,
+      spW: makeSpring(850), spH: makeSpring(344), spY: makeSpring(16),
+      spTopR: makeSpring(46), spBotR: makeSpring(54),
+      spRightPop: makeSpring(1),
+      sheen: 0,
+      // Interactive liquid surface ripple triggered by cursor click/hover on island
+      rippleX: 0.5, rippleY: 0.5, rippleAge: 9.0
+    };
+
+    const pageSizes = {
+      controls:  { w: 856, h: 344 },
+      monitor:   { w: 856, h: 344 },
+      shelf:     { w: 836, h: 334 },
+      usage:     { w: 748, h: 320 },
+      agents:    { w: 736, h: 256 },
+      assistant: { w: 792, h: 332 }
+    };
+
+    function getTarget(vw) {
+      const compactLs = S.ls !== 'idle' && S.mode !== 'expanded';
+      if (S.mode === 'notch') return { w: compactLs ? 470 : 504, h: compactLs ? 46 : 42, y: 0, topR: 0, botR: 23 };
+      if (S.mode === 'capsule') return { w: compactLs ? 480 : 514, h: compactLs ? 48 : 44, y: 16, topR: 24, botR: 24 };
+      const sz = pageSizes[S.tab] || pageSizes.controls;
+      return { w: Math.min(sz.w, vw - 130), h: sz.h, y: 16, topR: 46, botR: 54 };
+    }
+
+    function kickJelly(strength = 180) {
+      S.spW.v += strength;
+      S.spH.v -= strength * 0.45;
+    }
+
+    /* =========================================================================
+       REALISTIC DESKTOP TEXTURE (POSITIONED RIGHT UNDER THE PLUMP CRYSTAL BOTTOM!)
+       ========================================================================= */
+    const bgCanvas = document.createElement('canvas');
+    const bgCtx = bgCanvas.getContext('2d');
+    let bgDirty = true;
+    function rRect(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.closePath(); }
+
+    function paintDesktop(w, h, dpr) {
+      bgCanvas.width = w; bgCanvas.height = h;
+      const ctx = bgCtx;
+      ctx.save(); ctx.scale(dpr, dpr);
+      const cw = w / dpr, ch = h / dpr;
+      const ox = cw / 2 + S.panX, oy = S.panY;
+
+      if (S.bgTheme === 'grid') {
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, cw, ch);
+        ctx.strokeStyle = 'rgba(15,23,42,0.08)'; ctx.lineWidth = 1;
+        for (let gx = (S.panX % 32); gx < cw; gx += 32) { ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, ch); ctx.stroke(); }
+        for (let gy = (S.panY % 32); gy < ch; gy += 32) { ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(cw, gy); ctx.stroke(); }
+        ctx.fillStyle = '#111827'; ctx.font = '500 32px -apple-system, "SF Pro Display", sans-serif';
+        ['Hi I am BrimDeck and I am just testing this liquid glass',
+         'Testing, testing — real 3D Snell refraction is so cool!',
+         'Liquid Glass bends light around plump optical curves.',
+         'Drag background to see real-time water-droplet bending!'].forEach((ln, i) => {
+          ctx.fillText(ln, ox - 420, 68 + i * 76 + oy);
+        });
+        ctx.restore(); bgDirty = false; return;
+      }
+
+      if (S.bgTheme === 'ios') {
+        const g = ctx.createLinearGradient(0, 0, cw, ch);
+        g.addColorStop(0, '#c7c3bb'); g.addColorStop(0.45, '#dad7d0'); g.addColorStop(1, '#bbb6ad');
+        ctx.fillStyle = g; ctx.fillRect(0, 0, cw, ch);
+        const r1 = ctx.createRadialGradient(cw*0.3, ch*0.32, 20, cw*0.3, ch*0.32, cw*0.55);
+        r1.addColorStop(0, 'rgba(255,255,255,0.65)'); r1.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = r1; ctx.fillRect(0, 0, cw, ch);
+      } else {
+        const g = ctx.createLinearGradient(0, 0, cw, ch);
+        g.addColorStop(0, '#121620'); g.addColorStop(0.5, '#1a2030'); g.addColorStop(1, '#0d1018');
+        ctx.fillStyle = g; ctx.fillRect(0, 0, cw, ch);
+      }
+
+      // Position colorful iOS widgets right across the plump bottom clear crystal band (y ~ 305..475)!
+      const wy = 304 + oy;
+
+      rRect(ctx, ox - 368, wy, 240, 162, 34);
+      const wg = ctx.createLinearGradient(0, wy, 0, wy + 162);
+      wg.addColorStop(0, '#1b72ce'); wg.addColorStop(1, '#0b4ca1');
+      ctx.fillStyle = wg; ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.font = '600 28px "PingFang SC", sans-serif';
+      ctx.fillText('常熟市 ↗', ox - 336, wy + 72);
+      ctx.font = '300 42px -apple-system, sans-serif';
+      ctx.fillText('22°', ox - 336, wy + 128);
+
+      rRect(ctx, ox - 98, wy, 178, 162, 34);
+      ctx.fillStyle = '#faf9f5'; ctx.fill();
+      ctx.save(); ctx.clip();
+      ctx.fillStyle = '#f8c81a'; ctx.fillRect(ox - 98, wy, 178, 52);
+      ctx.strokeStyle = 'rgba(0,0,0,0.16)'; ctx.lineWidth = 1.3;
+      for (let ly = 78; ly <= 144; ly += 22) { ctx.beginPath(); ctx.moveTo(ox-78, wy+ly); ctx.lineTo(ox+60, wy+ly); ctx.stroke(); }
+      ctx.restore();
+
+      rRect(ctx, ox + 108, wy, 164, 162, 36);
+      const pg = ctx.createLinearGradient(ox+108, wy, ox+272, wy+162);
+      pg.addColorStop(0, '#2c1b63'); pg.addColorStop(1, '#141136');
+      ctx.fillStyle = pg; ctx.fill();
+      ctx.save(); ctx.translate(ox + 190, wy + 81); ctx.rotate(Math.PI / 4);
+      rRect(ctx, -38, -12, 56, 56, 14); ctx.fillStyle = '#38bdf8'; ctx.fill();
+      rRect(ctx, -16, -38, 56, 56, 14); ctx.fillStyle = '#f43f5e'; ctx.fill();
+      ctx.restore();
+
+      rRect(ctx, ox + 298, wy + 6, 122, 150, 30); ctx.fillStyle = '#10b981'; ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.font = '700 42px -apple-system, sans-serif';
+      ctx.fillText('23', ox + 324, wy + 110);
+
+      // Right Agent Droplet vivid blue + yellow tiles
+      const halfW = Math.min(856, cw - 130) / 2;
+      rRect(ctx, ox + halfW + 4, 42 + oy, 46, 56, 14); ctx.fillStyle = '#1565c0'; ctx.fill();
+      rRect(ctx, ox + halfW + 54, 42 + oy, 50, 56, 14); ctx.fillStyle = '#f8f7f3'; ctx.fill();
+      ctx.save(); ctx.clip(); ctx.fillStyle = '#f5c518'; ctx.fillRect(ox + halfW + 54, 42 + oy, 50, 24); ctx.restore();
+      rRect(ctx, ox + 230, 14 + oy, 64, 70, 18); ctx.fillStyle = '#1565c0'; ctx.fill();
+      rRect(ctx, ox + 298, 14 + oy, 64, 70, 18); ctx.fillStyle = '#f5c518'; ctx.fill();
+
+      ctx.restore(); bgDirty = false;
+    }
+
+    /* =========================================================================
+       WEBGL2 SHADER v6 — PLUMP iOS 26 LIQUID PILL + 3D SNELL REFRACTION +
+       ORGANIC 4-STATE FLUID DROPLET + PHYSICAL-WAVE LOCALSEND MENISCUS
+       ========================================================================= */
+    const glCanvas = document.getElementById('glCanvas');
+    const gl = glCanvas.getContext('webgl2', { alpha: false, antialias: true });
+
+    const VS = `#version 300 es
+      in vec2 aPos;
+      void main() { gl_Position = vec4(aPos, 0.0, 1.0); }
+    `;
+
+    const FS = `#version 300 es
+      precision highp float;
+      uniform sampler2D uBg;
+      uniform vec2 uRes;
+      uniform float uDpr;
+      uniform float uTime;
+      uniform vec4 uIsland;
+      uniform vec2 uIslandR;
+      uniform vec4 uRightDrop;
+      uniform int uLsPhase;
+      uniform float uLsProg;
+      uniform float uSheen;
+      uniform vec3 uRipple; // xNorm, yNorm, age
+      uniform float uRefractPx;
+      uniform float uBevelW;
+      uniform float uBevelD;
+      uniform float uFrost;
+      uniform float uAber;
+      uniform float uClearMode;
+      out vec4 outColor;
+
+      // Squircle-blended rounded box SDF (plumper & more organic than rigid CSS border-radius!)
+      float sdPlumpBox(vec2 p, vec2 c, vec2 b, float rTop, float rBot) {
+        vec2 q = p - c;
+        // C1-smooth LocalSend liquid wave bulge along the straight bottom contour (no discontinuous if jump, tapers cleanly before corners!)
+        if (uLsPhase == 2) {
+          float ix = clamp((q.x + b.x) / max(1.0, 2.0 * b.x), 0.0, 1.0);
+          float vGate = smoothstep(0.0, b.y * 0.85, q.y);
+          float cornerTaper = smoothstep(0.02, 0.16, ix) * smoothstep(0.98, 0.84, ix);
+          float bulge = exp(-pow((ix - uLsProg) * 10.0, 2.0)) * 2.6 * uDpr * vGate * cornerTaper;
+          q.y -= bulge;
+        }
+        float r = (q.y < 0.0) ? rTop : rBot;
+        r = min(r, min(b.x, b.y));
+        vec2 d = abs(q) - b + vec2(r);
+        return min(max(d.x, d.y), 0.0) + length(max(d, 0.0)) - r;
+      }
+      float sdCircle(vec2 p, vec2 c, float r) { return length(p - c) - r; }
+      float smin(float a, float b, float k) {
+        if (k <= 0.001) return min(a, b);
+        float h = max(k - abs(a - b), 0.0) / k;
+        return min(a, b) - h * h * k * 0.25;
+      }
+
+      float sceneSDF(vec2 p) {
+        float d = sdPlumpBox(p, uIsland.xy, uIsland.zw, uIslandR.x, uIslandR.y);
+        if (uRightDrop.z > 1.0) d = smin(d, sdCircle(p, uRightDrop.xy, uRightDrop.z), 19.0 * uDpr);
+        return d;
+      }
+
+      vec3 sampleGlass(vec2 uv, float frostPx) {
+        vec2 cuv = clamp(uv, 0.002, 0.998);
+        if (frostPx <= 0.12) return texture(uBg, cuv).rgb;
+        vec2 px = frostPx / uRes;
+        vec3 s = texture(uBg, cuv).rgb * 0.36;
+        s += texture(uBg, clamp(uv + vec2( px.x,  px.y) * 0.6, 0.002, 0.998)).rgb * 0.11;
+        s += texture(uBg, clamp(uv + vec2(-px.x,  px.y) * 0.6, 0.002, 0.998)).rgb * 0.11;
+        s += texture(uBg, clamp(uv + vec2( px.x, -px.y) * 0.6, 0.002, 0.998)).rgb * 0.11;
+        s += texture(uBg, clamp(uv + vec2(-px.x, -px.y) * 0.6, 0.002, 0.998)).rgb * 0.11;
+        s += texture(uBg, clamp(uv + vec2( px.x, 0.0), 0.002, 0.998)).rgb * 0.05;
+        s += texture(uBg, clamp(uv + vec2(-px.x, 0.0), 0.002, 0.998)).rgb * 0.05;
+        s += texture(uBg, clamp(uv + vec2(0.0,  px.y), 0.002, 0.998)).rgb * 0.05;
+        s += texture(uBg, clamp(uv + vec2(0.0, -px.y), 0.002, 0.998)).rgb * 0.05;
+        return s;
+      }
+
+      void main() {
+        vec2 p = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
+        vec2 uv = p / uRes;
+        vec3 bg = texture(uBg, uv).rgb;
+        float d = sceneSDF(p);
+
+        float dDrop = sceneSDF(p - vec2(0.0, 10.0 * uDpr));
+        float sh = exp(-max(0.0, dDrop) / (28.0 * uDpr)) * 0.24 + exp(-max(0.0, d) / (9.0 * uDpr)) * 0.13;
+        vec3 bgShadowed = bg * (1.0 - clamp(sh, 0.0, 0.35));
+        if (d > 2.0 * uDpr) { outColor = vec4(bgShadowed, 1.0); return; }
+
+        float eps = 1.5 * uDpr;
+        vec2 grad = vec2(
+          sceneSDF(p + vec2(eps, 0.0)) - sceneSDF(p - vec2(eps, 0.0)),
+          sceneSDF(p + vec2(0.0, eps)) - sceneSDF(p - vec2(0.0, eps))
+        );
+        vec2 n2 = length(grad) > 1e-4 ? normalize(grad) : vec2(0.0, 1.0);
+
+        float dI = sdPlumpBox(p, uIsland.xy, uIsland.zw, uIslandR.x, uIslandR.y);
+        float dR = uRightDrop.z > 1.0 ? sdCircle(p, uRightDrop.xy, uRightDrop.z) : 1e5;
+        float isDrop = smoothstep(8.0 * uDpr, -4.0 * uDpr, dR - dI);
+
+        float depth = max(0.0, -d);
+        float islandY = clamp((p.y - (uIsland.y - uIsland.w)) / max(1.0, 2.0 * uIsland.w), 0.0, 1.0);
+        float islandX = clamp((p.x - (uIsland.x - uIsland.z)) / max(1.0, 2.0 * uIsland.z), 0.0, 1.0);
+
+        // =========================================================================
+        // 3D QUARTER-CIRCLE BEVEL + INTERACTIVE LIQUID RIPPLE + TRUE SNELL REFRACT
+        // =========================================================================
+        float bevelW = mix(min(uIsland.w * 0.9, uBevelW * uDpr), max(uRightDrop.z * 0.96, 15.0 * uDpr), isDrop);
+        float t = 1.0 - clamp(depth / max(1.0, bevelW), 0.0, 1.0);
+        float h = sqrt(max(0.002, 1.0 - t * t));
+        float bevelSlope = (t / sqrt(max(0.055, 1.0 - t * t))) * uBevelD * mix(1.0, 1.18, isDrop);
+
+        // Subtle living fluid ripple on click/interaction
+        vec2 rippleN = vec2(0.0);
+        if (uRipple.z < 1.8 && isDrop < 0.5) {
+          vec2 rp = vec2(islandX - uRipple.x, (islandY - uRipple.y) * (uIsland.w / max(1.0, uIsland.z)));
+          float rDist = length(rp);
+          float front = uRipple.z * 0.72;
+          float env = exp(-pow((rDist - front) * 14.0, 2.0)) * exp(-uRipple.z * 2.2);
+          rippleN = normalize(rp + 1e-4) * sin((rDist - front) * 42.0) * env * 0.32;
+        }
+
+        vec3 N = normalize(vec3(n2 * bevelSlope + rippleN, 1.0));
+        vec3 I = vec3(0.0, 0.0, -1.0);
+        float disp = 0.052 * uAber;
+        vec3 Rr = refract(I, N, 1.0 / (1.50 - disp));
+        vec3 Rg = refract(I, N, 1.0 / 1.50);
+        vec3 Rb = refract(I, N, 1.0 / (1.50 + disp));
+
+        float thickness = (0.35 + h * 0.85) * uRefractPx * uDpr;
+        vec2 offR = (Rr.xy / max(0.28, -Rr.z)) * thickness;
+        vec2 offG = (Rg.xy / max(0.28, -Rg.z)) * thickness;
+        vec2 offB = (Rb.xy / max(0.28, -Rb.z)) * thickness;
+
+        vec2 magCenter = isDrop > 0.5 ? uRightDrop.xy : uIsland.xy;
+        vec2 baseMag = -(p - magCenter) * mix(0.028, 0.15, isDrop);
+
+        float frostPx = uFrost * uDpr * mix(1.0, 0.25, isDrop);
+        float rC = sampleGlass(uv + (offR + baseMag) / uRes, frostPx).r;
+        float gC = sampleGlass(uv + (offG + baseMag) / uRes, frostPx).g;
+        float bC = sampleGlass(uv + (offB + baseMag) / uRes, frostPx).b;
+        vec3 refracted = vec3(rC, gC, bC);
+        float lum = dot(refracted, vec3(0.299, 0.587, 0.114));
+        refracted = mix(vec3(lum), refracted, 1.18);
+
+        // =========================================================================
+        // iOS 26 PHOTO FAITHFULNESS: LONG SILKY GRADUAL OBSIDIAN -> CRYSTAL TRANSITION
+        // =========================================================================
+        float isTall = smoothstep(46.0 * uDpr, 130.0 * uDpr, uIsland.w);
+        float archOffset = 0.035 * cos((islandX - 0.5) * 3.14159) * isTall;
+        // Long gradual power curve instead of a narrow abrupt smoothstep cutoff:
+        // Compact capsule gently eases from 0.94 -> 0.42 across the lower 75% (sleek smoked crystal, never split black/white!)
+        // Expanded island eases smoothly from 0.95 -> 0.04 across y = 0.44..1.0 (velvety feather into crystal bottom!)
+        float startY = mix(0.24, 0.44, isTall) + archOffset;
+        float normY = clamp((islandY - startY) / max(0.01, 1.0 - startY), 0.0, 1.0);
+        float feather = pow(normY, mix(1.9, 1.75, isTall));
+        float minBottomSmoke = mix(0.42, 0.04, isTall);
+        float islandSmoke = mix(0.95, minBottomSmoke, feather);
+        // Subtle extra crystal clarity right on the lower curved bevel (scaled smoothly by height)
+        float lowerBevel = smoothstep(0.55, 0.98, islandY) * pow(t, 2.4) * mix(0.14, 0.24, isTall);
+        islandSmoke = clamp(islandSmoke * (1.0 - lowerBevel), minBottomSmoke * 0.65, 0.96);
+
+        // Droplet smoked upper dome -> clear lower crystal lens
+        vec2 dRel = uRightDrop.z > 1.0 ? (p - uRightDrop.xy) / uRightDrop.z : vec2(0.0);
+        int aPh = int(uRightDrop.w + 0.5);
+        float waveAmt = 0.04 * sin(dRel.x * 3.6 + uTime * 2.1) + 0.02 * cos(dRel.x * 6.2 - uTime * 1.4);
+        float hY = -0.05 + 0.14 * (dRel.x * dRel.x) + waveAmt;
+        float dropSmoke = (1.0 - smoothstep(hY - 0.17, hY + 0.13, dRel.y)) * 0.94 + 0.02;
+
+        float smoke = mix(islandSmoke, dropSmoke, isDrop) * (1.0 - uClearMode);
+        vec3 obsidian = vec3(0.011, 0.013, 0.017);
+        vec3 glassCol = mix(refracted, obsidian, smoke);
+        if (uClearMode > 0.5) {
+          float topDome = smoothstep(0.55, 0.0, islandY) * (1.0 - isDrop) * 0.14;
+          glassCol = mix(glassCol, vec3(0.72, 0.74, 0.78), topDome * (1.0 - pow(t, 2.0)));
+        }
+
+        // =========================================================================
+        // CLEAN EDGE-ONLY GLASS MENISCUS CATCHLIGHT (NO FLOATING HORIZONTAL TUBE STRIPE!)
+        // =========================================================================
+        // Pure grazing-angle Fresnel at the very outer crystal lip only — eliminates the bright bar 6px above the bottom edge!
+        float fresnel = pow(1.0 - max(0.0, N.z), 5.5);
+        float bottomMask = smoothstep(0.35, 0.96, n2.y);
+
+        vec3 transmittedTint = mix(refracted * 1.38, vec3(0.95, 0.98, 1.0), 0.36);
+        float rimHair = exp(-depth / (1.35 * uDpr));
+        glassCol += transmittedTint * rimHair * (bottomMask * mix(0.32, 0.56, isTall) + isDrop * smoothstep(-0.15, 0.9, n2.y) * 0.52);
+        glassCol += transmittedTint * fresnel * 0.16 * max(bottomMask * isTall, isDrop);
+
+        // =========================================================================
+        // 4 ORGANIC FLUID AGENT DROPLET CHOREOGRAPHIES (ZERO STIFF BARS OR ARCS!)
+        // =========================================================================
+        if (isDrop > 0.04 && aPh > 0) {
+          float arch = smoothstep(0.96, 0.14, abs(dRel.x));
+          float dRad = length(dRel);
+
+          if (aPh == 1) {
+            // 1. THINKING: Domain-warped organic deep sapphire-violet liquid nebula tide
+            float w1 = sin(dRel.x * 3.8 + uTime * 2.0) * 0.06 + cos(dRel.x * 6.5 - uTime * 1.3) * 0.03;
+            float distH = dRel.y - (-0.03 + 0.14 * dRel.x * dRel.x + w1);
+            float core = exp(-pow(distH * 12.0, 2.0)) * arch;
+            float tide = exp(-pow((distH - 0.10) * 5.0, 2.0)) * arch;
+            vec3 nebCol = mix(vec3(0.22, 0.60, 1.0), vec3(0.62, 0.38, 1.0), 0.5 + 0.5 * sin(dRel.x * 3.2 - uTime * 1.7));
+            float breath = 0.78 + 0.22 * sin(uTime * 1.9);
+            glassCol += (vec3(0.98, 0.99, 1.0) * core * 0.95 + nebCol * tide * 1.05) * breath * isDrop;
+          } else if (aPh == 2) {
+            // 2. TOOL: Organic 3D Tilted Mercury Vortex Filaments spiraling through crystal depth!
+            vec3 vortex = vec3(0.0);
+            for (int k = 0; k < 2; k++) {
+              float fk = float(k);
+              float ang = uTime * (3.4 + fk * 0.9) + fk * 3.14159;
+              // Evaluate fluid filament trail along tilted 3D ellipse
+              for (int s = 0; s < 6; s++) {
+                float fs = float(s);
+                float a = ang - fs * 0.28;
+                vec2 pt = vec2(cos(a) * 0.64, sin(a) * 0.32 + 0.04 + cos(a * 2.0) * 0.08);
+                // Tilt orbit
+                float cs = cos(0.45 * (fk == 0.0 ? 1.0 : -1.0)), sn = sin(0.45 * (fk == 0.0 ? 1.0 : -1.0));
+                pt = vec2(pt.x * cs - pt.y * sn, pt.x * sn + pt.y * cs);
+                float fade = (1.0 - fs / 6.0);
+                float depthBoost = 0.65 + 0.35 * sin(a); // brighter when whipping across front lens!
+                float blob = exp(-pow(length(dRel - pt) * (6.2 + fs * 0.7), 2.0)) * fade * depthBoost;
+                vec3 fc = mix(vec3(0.10, 0.96, 0.80), vec3(0.35, 0.85, 1.0), fk);
+                vortex += fc * blob * 0.68 + vec3(0.95, 1.0, 1.0) * blob * fade * 0.35;
+              }
+            }
+            glassCol += vortex * isDrop;
+          } else if (aPh == 3) {
+            // 3. REPLYING: 3 Overlapping Translucent Silk Fluid Voice Ribbons (Siri organic wave!)
+            float env = smoothstep(0.94, 0.15, abs(dRel.x));
+            float s1 = sin(dRel.x * 5.2 - uTime * 5.4) * 0.16 * env;
+            float s2 = sin(dRel.x * 7.1 + uTime * 4.2 + 1.2) * 0.14 * env;
+            float s3 = cos(dRel.x * 4.4 - uTime * 6.3 + 2.4) * 0.12 * env;
+            float r1 = exp(-pow((dRel.y - (0.04 + s1)) * 11.0, 2.0)) * env;
+            float r2 = exp(-pow((dRel.y - (0.04 + s2)) * 10.0, 2.0)) * env;
+            float r3 = exp(-pow((dRel.y - (0.04 + s3)) * 12.0, 2.0)) * env;
+            vec3 silk = vec3(0.28, 0.76, 1.0) * r1 * 0.95
+                      + vec3(0.76, 0.44, 1.0) * r2 * 0.95
+                      + vec3(1.0, 0.56, 0.82) * r3 * 0.85
+                      + vec3(1.0) * (r1 * r2 + r2 * r3) * 0.95;
+            glassCol += silk * isDrop;
+          } else if (aPh == 4) {
+            // 4. APPROVAL: Organic Lub-Dub Heartbeat Amber Meniscus Glow + single silky refraction wave!
+            float cyc = fract(uTime * 0.78);
+            float beat = exp(-pow((cyc - 0.14) / 0.055, 2.0)) + 0.68 * exp(-pow((cyc - 0.32) / 0.07, 2.0));
+            float waveR = smoothstep(0.1, 0.95, cyc) * 0.95;
+            float ring = exp(-pow((dRad - waveR) * 10.0, 2.0)) * (1.0 - cyc) * smoothstep(0.08, 0.25, cyc);
+            float menGlow = exp(-pow((dRel.y - hY) * 7.5, 2.0)) * arch * (0.55 + 0.85 * beat);
+            vec3 amb = vec3(1.0, 0.66, 0.12);
+            glassCol += (amb * (menGlow * 1.15 + ring * 1.25) + vec3(1.0, 0.95, 0.76) * menGlow * 0.65 * beat) * isDrop;
+          }
+        }
+
+        // =========================================================================
+        // HIGH-IMPACT LIQUID LOCALSEND CONDUIT (CONTINUOUS VERTICAL ATTENUATION — ZERO MEDIAL-AXIS SEAM!)
+        // =========================================================================
+        if (isDrop < 0.5 && uLsPhase > 0) {
+          // Use continuous distance from the bottom edge (never n2.y on broad blooms, avoiding the y=0.50 SDF skeleton seam!)
+          float distBot = max(0.0, (uIsland.y + uIsland.w) - p.y);
+          float hPx = max(1.0, 2.0 * uIsland.w);
+          float vFade = smoothstep(0.05, 0.95, islandY); // reaches 0 smoothly well before top edge
+          float bandW = exp(-distBot / min(hPx * 0.42, 24.0 * uDpr)) * vFade * vFade;
+          float bandM = exp(-distBot / min(hPx * 0.20, 8.5 * uDpr)) * vFade;
+          float bandC = exp(-depth / (2.0 * uDpr)) * smoothstep(0.58, 0.99, islandY);
+          float upB   = pow(clamp(islandY, 0.0, 1.0), 3.2);
+
+          if (uLsPhase == 1) {
+            float distC = abs(islandX - 0.5) * 2.0;
+            float w = pow(0.5 + 0.5 * sin(distC * 13.0 + uTime * 6.0), 2.2);
+            float pool = exp(-pow(distC * 4.2, 2.0)) * (0.78 + 0.32 * sin(uTime * 5.2));
+            vec3 ac = vec3(0.22, 0.76, 1.0);
+            glassCol += ac * (bandW * 0.65 + bandM * 0.95 + upB * 0.24) * (w * 0.85 + pool);
+            glassCol += vec3(0.95, 0.99, 1.0) * bandC * (w * 0.85 + pool * 1.4);
+          } else if (uLsPhase == 2) {
+            float filled = smoothstep(uLsProg + 0.028, uLsProg - 0.015, islandX);
+            float head = exp(-pow((islandX - uLsProg) * 12.0, 2.0));
+            float surf = 0.74 + 0.26 * sin(islandX * 28.0 - uTime * 9.5 + sin(islandX * 9.0) * 1.5);
+            vec3 tc = mix(vec3(0.14, 0.68, 1.0), vec3(0.22, 0.98, 0.86), islandX);
+            glassCol += tc * (bandW * 0.72 + bandM * 1.1 + upB * 0.28) * filled * surf;
+            glassCol += vec3(0.90, 0.99, 1.0) * bandC * filled * 1.0;
+            glassCol += vec3(0.48, 0.96, 1.0) * (bandW * 1.25 + upB * 0.52) * head;
+            glassCol += vec3(1.0) * (bandM * 1.3 + bandC * 1.7) * head;
+          } else if (uLsPhase == 3) {
+            float p = 0.88 + 0.22 * sin(uTime * 6.5);
+            glassCol += vec3(0.16, 0.92, 0.56) * (bandW * 0.82 + bandM * 1.2 + upB * 0.32) * p;
+            glassCol += vec3(0.92, 1.0, 0.96) * bandC * 1.2 * p;
+          }
+        }
+
+        if (uSheen > 0.001) {
+          float sx = mix(-1.25, 1.25, uSheen);
+          float rx = (p.x - uIsland.x) / max(1.0, uIsland.z) + (islandY - 0.5) * 0.22;
+          glassCol += vec3(0.78, 1.0, 0.94) * exp(-pow((rx - sx) * 4.0, 2.0)) * 0.44 * sin(uSheen * 3.14159);
+        }
+
+        float aa = smoothstep(0.75 * uDpr, -1.0 * uDpr, d);
+        outColor = vec4(mix(bgShadowed, clamp(glassCol, 0.0, 1.0), aa), 1.0);
+      }
+    `;
+
+    function mkSh(type, src) {
+      const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(s));
+      return s;
+    }
+
+    let prog, loc = {}, bgTex;
+    if (gl) {
+      prog = gl.createProgram();
+      gl.attachShader(prog, mkSh(gl.VERTEX_SHADER, VS));
+      gl.attachShader(prog, mkSh(gl.FRAGMENT_SHADER, FS));
+      gl.linkProgram(prog); gl.useProgram(prog);
+      const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]), gl.STATIC_DRAW);
+      const a = gl.getAttribLocation(prog, 'aPos'); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+      ['uBg','uRes','uDpr','uTime','uIsland','uIslandR','uRightDrop','uLsPhase','uLsProg','uSheen','uRipple','uRefractPx','uBevelW','uBevelD','uFrost','uAber','uClearMode'].forEach(n => loc[n] = gl.getUniformLocation(prog, n));
+      bgTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, bgTex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    }
+
+    /* Interactive Drag + Liquid Surface Ripple on Island */
+    const stageWrap = document.getElementById('stageWrap');
+    const overlay = document.getElementById('islandOverlay');
+    let drag = false, dsx = 0, dsy = 0, spx = 0, spy = 0;
+
+    stageWrap.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('#islandOverlay')) {
+        const r = overlay.getBoundingClientRect();
+        S.rippleX = (e.clientX - r.left) / Math.max(1, r.width);
+        S.rippleY = (e.clientY - r.top) / Math.max(1, r.height);
+        S.rippleAge = 0;
+        return;
+      }
+      if (e.target.closest('.drop-hit') || e.target.closest('#lsFloatToast')) return;
+      drag = true; dsx = e.clientX; dsy = e.clientY; spx = S.panX; spy = S.panY;
+    });
+    window.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      S.panX = Math.max(-280, Math.min(280, spx + (e.clientX - dsx)));
+      S.panY = Math.max(-200, Math.min(180, spy + (e.clientY - dsy)));
+      bgDirty = true;
+    });
+    window.addEventListener('pointerup', () => drag = false);
+
+    overlay.addEventListener('click', (e) => { if (S.mode !== 'expanded' && !e.target.closest('button')) setMode('expanded'); });
+
+    function setBgTheme(th, btn) {
+      S.bgTheme = th; bgDirty = true;
+      document.querySelectorAll('.bg-btn').forEach(b => b.classList.remove('on'));
+      if (btn) btn.classList.add('on');
+    }
+
+    function setGlassTint(kind, btn) {
+      OPT.clearMode = kind === 'clear' ? 1 : 0;
+      document.querySelectorAll('.tint-btn').forEach(b => b.classList.remove('on'));
+      if (btn) btn.classList.add('on');
+      overlay.style.opacity = OPT.clearMode ? '0.14' : '1';
+      if (OPT.clearMode && S.bgTheme !== 'grid') setBgTheme('grid', document.querySelectorAll('.bg-btn')[1]);
+    }
+
+    function setMode(m) {
+      S.mode = m;
+      const isExp = m === 'expanded';
+      document.getElementById('expandedPanel').style.opacity = isExp ? '1' : '0';
+      document.getElementById('expandedPanel').style.pointerEvents = isExp ? 'auto' : 'none';
+      document.getElementById('collapsedBar').style.opacity = isExp ? '0' : '1';
+      document.getElementById('collapsedBar').style.pointerEvents = isExp ? 'none' : 'auto';
+      document.querySelectorAll('.m-btn').forEach(b => b.classList.toggle('on', b.dataset.m === m));
+      syncLsUI();
+    }
+
+    function goTab(tab, idx) {
+      if (S.mode !== 'expanded') setMode('expanded');
+      S.tab = tab;
+      document.querySelectorAll('.page-view').forEach(v => v.classList.remove('active'));
+      document.getElementById('view-' + tab).classList.add('active');
+      document.querySelectorAll('.top-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+      document.getElementById('topThumb').style.transform = `translateX(${idx * 34}px)`;
+      document.getElementById('hdrLocalSend').style.display = tab === 'shelf' ? 'inline-flex' : 'none';
+      kickJelly(120);
+      syncLsUI();
+    }
+
+    function dragVert(e, fillId, txtId, iconId) {
+      const box = e.currentTarget;
+      const upd = (ev) => {
+        const r = box.getBoundingClientRect();
+        const pct = Math.max(4, Math.min(100, Math.round(((r.bottom - ev.clientY) / r.height) * 100)));
+        document.getElementById(fillId).style.height = pct + '%';
+        const txt = document.getElementById(txtId); txt.textContent = pct + '%';
+        txt.style.color = pct > 84 ? 'rgba(0,0,0,0.85)' : 'rgba(255,255,255,0.92)';
+        document.getElementById(iconId).style.color = pct > 22 ? 'rgba(0,0,0,0.88)' : 'rgba(255,255,255,0.88)';
+      };
+      upd(e);
+      const mv = (ev) => upd(ev);
+      const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); };
+      window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+    }
+
+    function setPowerMode(btn, label) {
+      document.getElementById('pwrLabel').textContent = label;
+      document.querySelectorAll('.pwr-btn').forEach(b => b.className = 'pwr-btn py-1 rounded-full text-[10px] text-white/60');
+      btn.className = 'pwr-btn py-1 rounded-full text-[10px] bg-white text-black font-semibold';
+      kickJelly(90);
+    }
+
+    function setAstTab(which) {
+      const isWork = which === 'work';
+      document.getElementById('astWorkView').style.display = isWork ? 'flex' : 'none';
+      document.getElementById('astChatView').style.display = isWork ? 'none' : 'flex';
+      document.getElementById('astSwitchThumb').style.transform = isWork ? 'translateX(0px)' : 'translateX(72px)';
+      document.querySelectorAll('.ast-sw-btn').forEach((b, i) => b.classList.toggle('active', (i === 0) === isWork));
+    }
+
+    function submitWorkPrompt(e) {
+      e.preventDefault(); const inp = document.getElementById('workInput'); if (!inp.value.trim()) return;
+      const q = inp.value.trim(); inp.value = ''; setAst('thinking');
+      document.getElementById('workStateHint').textContent = `处理「${q.slice(0,8)}」`;
+      setTimeout(() => { if (S.ast === 'thinking') setAst('tool'); }, 1500);
+      setTimeout(() => { if (S.ast === 'tool') { setAst('replying'); S.sheen = 0.01; document.getElementById('workStateHint').textContent = '已完成'; } }, 3100);
+    }
+    function submitChatPrompt(e) {
+      e.preventDefault(); const inp = document.getElementById('chatInput'); if (!inp.value.trim()) return;
+      const q = inp.value.trim(); inp.value = ''; setAst('replying');
+      document.getElementById('chatReply').textContent = `收到「${q}」——看右侧水滴已切换为三层丝绸流体声波！`;
+    }
+
+    /* LocalSend */
+    let lsTimer = null;
+    function setLs(ph) {
+      clearInterval(lsTimer); S.ls = ph;
+      document.querySelectorAll('.l-btn').forEach(b => b.classList.toggle('on', b.dataset.l === ph));
+      if (ph === 'idle' || ph === 'asking') { S.lsProg = 0; if (ph === 'asking') kickJelly(160); }
+      else if (ph === 'transferring') {
+        S.lsProg = 0.05;
+        lsTimer = setInterval(() => {
+          S.lsProg += 0.018; syncLsUI();
+          if (S.lsProg >= 1) { clearInterval(lsTimer); setLs('done'); }
+        }, 55);
+      } else if (ph === 'done') {
+        S.lsProg = 1; S.sheen = 0.01; kickJelly(280);
+        setTimeout(() => { if (S.ls === 'done') setLs('idle'); }, 2600);
+      }
+      syncLsUI();
+    }
+    function cycleLs() { const a = ['asking','transferring','done','idle']; setLs(a[(a.indexOf(S.ls)+1)%a.length]); }
+
+    function syncLsUI() {
+      const pct = Math.min(100, Math.round(S.lsProg * 100));
+      const isCompact = S.mode !== 'expanded', active = S.ls !== 'idle';
+      document.getElementById('compactDefault').style.display = (isCompact && active) ? 'none' : 'flex';
+      document.getElementById('compactLs').style.display = (isCompact && active) ? 'flex' : 'none';
+      if (isCompact && active) {
+        const r = document.getElementById('compactLsRight');
+        if (S.ls === 'asking') r.innerHTML = `<button onclick="event.stopPropagation();setLs('idle')" class="px-2 py-0.5 rounded-full bg-white/10 text-white/80 text-[11px]">拒绝</button><button onclick="event.stopPropagation();setLs('transferring')" class="px-2.5 py-0.5 rounded-full bg-[#30D158] text-black font-semibold text-[11px]">接收</button>`;
+        else if (S.ls === 'transferring') r.innerHTML = `<span class="font-mono text-[12px] font-semibold text-[#7dd3fc] tabular-nums">${pct}%</span>`;
+        else r.innerHTML = `<span class="text-[11.5px] text-[#30D158] font-medium">✓ 已存入</span>`;
+      }
+      const chip = document.getElementById('hdrLsChip');
+      if (!isCompact && (S.ls === 'transferring' || S.ls === 'done')) {
+        chip.style.display = 'inline-flex';
+        chip.innerHTML = S.ls === 'transferring'
+          ? `<span class="w-1.5 h-1.5 rounded-full bg-[#38bdf8]"></span><span>↓ ${pct}% · 42.6 MB/s</span>`
+          : `<span class="w-1.5 h-1.5 rounded-full bg-[#30D158]"></span><span class="text-[#30D158]">✓ 已接收</span>`;
+      } else chip.style.display = 'none';
+
+      const toast = document.getElementById('lsFloatToast');
+      const showToast = !isCompact && S.ls === 'asking';
+      toast.classList.toggle('shown', showToast);
+      if (showToast) {
+        document.getElementById('lsToastActions').innerHTML = `
+          <button onclick="setLs('idle')" class="px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/18 text-white/80 text-[11px]">拒绝</button>
+          <button onclick="setLs('transferring')" class="px-3 py-1 rounded-full bg-[#30D158] text-black font-semibold text-[11px]">接收文件</button>`;
+      }
+
+      document.getElementById('shelfIdleState').style.display = active ? 'none' : 'flex';
+      document.getElementById('shelfActiveCard').style.display = active ? 'block' : 'none';
+      const fill = document.getElementById('shelfCardFill'), sub = document.getElementById('shelfCardSub'), tag = document.getElementById('shelfLsTag');
+      if (S.ls === 'asking') { fill.style.height = '0%'; sub.textContent = '来自 iPhone 16 Pro · 等待确认'; tag.textContent = '收到传输请求'; }
+      else if (S.ls === 'transferring') { fill.style.height = pct + '%'; sub.textContent = `液面灌注中 · ${pct}% · 42.6 MB/s`; tag.textContent = `传输中 ${pct}%`; }
+      else if (S.ls === 'done') { fill.style.height = '100%'; sub.textContent = '✓ 已弹性落袋至文件中转站'; tag.textContent = '传输完成'; }
+      else tag.textContent = '岛底高能液面传导';
+    }
+
+    const astMeta = {
+      thinking: ['当前：思考态（域扭曲蓝紫星云潮汐）', '思考中 · 液态星云潮汐 · D:\\PRJ\\BrimDeck', '68 tok/s', '#7cc4ff'],
+      tool:     ['当前：工具执行态（3D 倾斜水银涡流光丝）', '正在执行工具 · dotnet build · D:\\PRJ\\BrimDeck', 'Tool', '#2dd4bf'],
+      replying: ['当前：流式回复态（三层丝绸声波流体带）', '正在流式回复 · 生成重构方案', '94 tok/s', '#e879f9'],
+      approval: ['当前：等待确认态（有机双拍心跳琥珀光晕）', '⚠ 等待批准 · 请求写入 HLSL 着色器', '待确认', '#fbbf24']
+    };
+    function setAst(ph) {
+      S.ast = ph;
+      document.querySelectorAll('.a-btn').forEach(b => b.classList.toggle('on', b.dataset.a === ph));
+      const m = astMeta[ph] || astMeta.thinking;
+      document.getElementById('astModeDesc').textContent = m[0];
+      document.getElementById('astModeDesc').style.color = m[3];
+      document.getElementById('agentLiveSub').textContent = m[1];
+      document.getElementById('agentLiveSub').style.color = m[3];
+      document.getElementById('agentRateChip').textContent = m[2];
+      document.getElementById('agentRateChip').style.color = m[3];
+      S.spRightPop.v += 5.5; // gentle elastic pop on state switch!
+    }
+    function cycleAst() { const a = ['thinking','tool','replying','approval']; setAst(a[(a.indexOf(S.ast)+1)%a.length]); }
+
+    /* Monitor */
+    const monCores = document.getElementById('monCores');
+    const coreState = Array.from({length: 16}, () => ({ v: 20 + Math.random()*45, p: 65 }));
+    const coreEls = coreState.map(() => {
+      const col = document.createElement('div'); col.className = 'relative h-full rounded-[6px] bg-white/6 overflow-hidden flex items-end p-[1.5px]';
+      const peak = document.createElement('div'); peak.className = 'absolute left-1 right-1 h-[1.5px] bg-white/50 rounded-full transition-all duration-300';
+      const fill = document.createElement('div'); fill.className = 'w-full rounded-[4px] transition-all duration-300';
+      col.appendChild(peak); col.appendChild(fill); monCores.appendChild(col);
+      return { peak, fill };
+    });
+    const procs = [
+      { n: 'Google Chrome', c: '#4ade80', ic: '●', cpu: 0.1, mem: '1.5G' },
+      { n: 'Memory Compression', c: '#71717a', ic: 'M', cpu: 0.0, mem: '1.5G' },
+      { n: 'Codex', c: '#a1a1aa', ic: '◎', cpu: 0.0, mem: '956M' },
+      { n: 'Antigravity', c: '#60a5fa', ic: 'A', cpu: 8.9, mem: '723M' },
+      { n: 'svchost', c: '#71717a', ic: 'S', cpu: 1.8, mem: '335M' },
+      { n: 'MsMpEng', c: '#71717a', ic: 'M', cpu: 0.5, mem: '246M' },
+      { n: 'Microsoft Edge WebView2', c: '#38bdf8', ic: 'e', cpu: 0.0, mem: '262M' },
+      { n: 'Windows 资源管理器', c: '#facc15', ic: '▪', cpu: 0.2, mem: '174M' },
+      { n: 'Everything', c: '#fb923c', ic: '⌕', cpu: 0.0, mem: '165M' },
+      { n: 'language_server', c: '#94a3b8', ic: '▪', cpu: 0.0, mem: '189M' }
+    ];
+    function renderProcs(by) {
+      const arr = [...procs].sort((a,b) => by === 'cpu' ? b.cpu - a.cpu : 0);
+      document.getElementById('procList').innerHTML = arr.map(p => `<div class="flex items-center justify-between gap-2 py-[1px]"><div class="flex items-center gap-2 min-w-0"><span class="w-4 h-4 rounded-full bg-white/10 text-[9px] flex items-center justify-center flex-shrink-0" style="color:${p.c}">${p.ic}</span><span class="text-white/88 font-sans truncate">${p.n}</span></div><div class="flex items-center gap-3 flex-shrink-0"><span class="text-white/55 w-9 text-right">${p.cpu.toFixed(1)}%</span><span class="text-white/88 w-11 text-right">${p.mem}</span></div></div>`).join('');
+    }
+    function sortProc(by, btn) {
+      document.querySelectorAll('.proc-sort').forEach(b => b.className = 'proc-sort px-2.5 py-0.5 rounded-full text-white/55');
+      btn.className = 'proc-sort px-2.5 py-0.5 rounded-full bg-white/18 text-white font-medium';
+      renderProcs(by);
+    }
+    renderProcs('mem');
+
+    const cpuHist = Array.from({length: 28}, () => 22 + Math.random() * 14);
+    setInterval(() => {
+      const d = new Date();
+      const hm = `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+      document.getElementById('topClock').textContent = hm;
+      document.getElementById('cClock').textContent = `${hm}:${String(d.getSeconds()).padStart(2,'0')}`;
+      let sum = 0;
+      coreState.forEach((st, i) => {
+        st.v = Math.max(10, Math.min(92, 18 + Math.abs(Math.sin(Date.now()*0.001 + i*0.65))*52 + Math.random()*16));
+        st.p = Math.max(st.v + 4, st.p - 1.5); sum += st.v;
+        coreEls[i].fill.style.height = st.v + '%'; coreEls[i].fill.style.background = st.v > 60 ? '#bef264' : '#4ade80';
+        coreEls[i].peak.style.bottom = Math.min(94, st.p) + '%';
+      });
+      const avg = Math.round(sum / 16);
+      document.getElementById('mCpu').innerHTML = `${avg}<span class="text-[11px] font-normal text-white/60 ml-0.5">%</span>`;
+      cpuHist.shift(); cpuHist.push(avg);
+    }, 850);
+
+    /* Luxury 3D Optical Crystal Inner Orb (NO hard white stroke lines — pure silky tapered caustics!) */
+    function drawOrganicOrb(canvas, t, phase) {
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d'), w = canvas.width, h = canvas.height, cx = w/2, cy = h/2, r = Math.min(w,h)*0.45;
+      ctx.clearRect(0, 0, w, h);
+      ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI*2); ctx.clip();
+
+      // 1. Deep 3D smoked-obsidian upper hemisphere -> luminous translucent lower crystal bowl
+      const body = ctx.createRadialGradient(cx, cy - r*0.28, r*0.05, cx, cy + r*0.18, r*1.12);
+      body.addColorStop(0.0, '#020306');
+      body.addColorStop(0.46, '#05080f');
+      body.addColorStop(0.76, '#142030');
+      body.addColorStop(0.92, '#2d4158');
+      body.addColorStop(1.0, '#5a738e');
+      ctx.fillStyle = body; ctx.fillRect(0, 0, w, h);
+
+      // Subtle lower-hemisphere ambient glass caustics (gives real spherical crystal volume)
+      const ambL = ctx.createRadialGradient(cx - r*0.34, cy + r*0.56, 1, cx - r*0.34, cy + r*0.56, r*0.62);
+      ambL.addColorStop(0, 'rgba(65, 138, 235, 0.34)'); ambL.addColorStop(1, 'rgba(65,138,235,0)');
+      ctx.fillStyle = ambL; ctx.fillRect(0, 0, w, h);
+      const ambR = ctx.createRadialGradient(cx + r*0.38, cy + r*0.54, 1, cx + r*0.38, cy + r*0.54, r*0.52);
+      ambR.addColorStop(0, 'rgba(220, 195, 135, 0.22)'); ambR.addColorStop(1, 'rgba(220,195,135,0)');
+      ctx.fillStyle = ambR; ctx.fillRect(0, 0, w, h);
+
+      ctx.globalCompositeOperation = 'lighter';
+
+      if (phase === 'thinking') {
+        // Tapered optical horizon caustic crescent (zero hard line — pure feathered refracted light like iOS 26 droplet!)
+        const driftX = Math.sin(t * 1.35) * r * 0.14;
+        const hy = cy + r * (0.04 + 0.06 * Math.sin(t * 1.8));
+        const breath = 0.82 + 0.18 * Math.sin(t * 1.9);
+
+        // Layer A: Broad sapphire-violet refracted underside mist
+        ctx.save();
+        ctx.translate(cx + driftX * 0.6, hy + r * 0.14);
+        ctx.scale(1.25, 0.42);
+        const gMist = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 0.72);
+        gMist.addColorStop(0, `rgba(74, 152, 255, ${0.72 * breath})`);
+        gMist.addColorStop(0.5, `rgba(128, 90, 245, ${0.30 * breath})`);
+        gMist.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = gMist; ctx.beginPath(); ctx.arc(0, 0, r * 0.72, 0, Math.PI*2); ctx.fill();
+        ctx.restore();
+
+        // Layer B: Warm pearl-amber micro-dispersion just above horizon
+        ctx.save();
+        ctx.translate(cx - driftX * 0.3, hy - r * 0.04);
+        ctx.scale(1.15, 0.22);
+        const gWarm = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 0.62);
+        gWarm.addColorStop(0, `rgba(255, 224, 178, ${0.42 * breath})`);
+        gWarm.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = gWarm; ctx.beginPath(); ctx.arc(0, 0, r * 0.62, 0, Math.PI*2); ctx.fill();
+        ctx.restore();
+
+        // Layer C: Feathered curved crescent caustic (horizontal fade-out gradient so ends dissolve invisibly!)
+        const cGrad = ctx.createLinearGradient(cx - r*0.78, hy, cx + r*0.78, hy);
+        cGrad.addColorStop(0.0, 'rgba(180,220,255,0)');
+        cGrad.addColorStop(0.24, `rgba(185,225,255,${0.32 * breath})`);
+        cGrad.addColorStop(0.50, `rgba(255,253,248,${0.86 * breath})`);
+        cGrad.addColorStop(0.76, `rgba(185,225,255,${0.32 * breath})`);
+        cGrad.addColorStop(1.0, 'rgba(180,220,255,0)');
+
+        ctx.fillStyle = cGrad;
+        ctx.beginPath();
+        ctx.moveTo(cx - r*0.78, hy + r*0.14);
+        ctx.quadraticCurveTo(cx + driftX * 0.4, hy - r*0.16, cx + r*0.78, hy + r*0.14);
+        ctx.quadraticCurveTo(cx + driftX * 0.4, hy - r*0.03, cx - r*0.78, hy + r*0.14);
+        ctx.closePath();
+        ctx.filter = `blur(${Math.max(1.2, r * 0.045)}px)`;
+        ctx.fill();
+        ctx.filter = 'none';
+      } else if (phase === 'tool') {
+        // 3D tilted mercury vortex filaments
+        for (let k = 0; k < 2; k++) {
+          const ang = t * (3.4 + k * 0.9) + k * Math.PI;
+          const tilt = k === 0 ? 0.45 : -0.45;
+          for (let s = 0; s < 8; s++) {
+            const a = ang - s * 0.22, fade = 1 - s / 8;
+            const lx = Math.cos(a) * r * 0.62, ly = Math.sin(a) * r * 0.30;
+            const px = cx + lx * Math.cos(tilt) - ly * Math.sin(tilt);
+            const py = cy + lx * Math.sin(tilt) + ly * Math.cos(tilt);
+            const br = r * (0.26 * fade + 0.05);
+            const g = ctx.createRadialGradient(px, py, 0, px, py, br);
+            g.addColorStop(0, `rgba(225,255,250,${fade*0.85})`);
+            g.addColorStop(0.45, k === 0 ? `rgba(26,245,204,${fade*0.65})` : `rgba(88,215,255,${fade*0.6})`);
+            g.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = g; ctx.beginPath(); ctx.arc(px, py, br, 0, Math.PI*2); ctx.fill();
+          }
+        }
+      } else if (phase === 'replying') {
+        // 3 feathered translucent silk voice ribbons
+        ctx.filter = `blur(${Math.max(1.0, r * 0.035)}px)`;
+        const waves = [
+          { col: 'rgba(56,189,248,0.82)', f: 5.2, sp: 5.4, ph: 0, amp: 0.22 },
+          { col: 'rgba(192,132,252,0.82)', f: 7.0, sp: -4.2, ph: 1.3, amp: 0.18 },
+          { col: 'rgba(244,114,182,0.72)', f: 4.5, sp: 6.2, ph: 2.5, amp: 0.14 }
+        ];
+        waves.forEach(wv => {
+          ctx.strokeStyle = wv.col; ctx.lineWidth = Math.max(2, r*0.085); ctx.lineCap = 'round';
+          ctx.beginPath();
+          for (let x = -r*0.80; x <= r*0.80; x += 3) {
+            const nx = x / r, env = Math.pow(Math.max(0, 1 - nx*nx), 1.3);
+            const y = cy + r*0.06 + Math.sin(nx * wv.f - t * wv.sp + wv.ph) * r * wv.amp * env;
+            x === -r*0.80 ? ctx.moveTo(cx + x, y) : ctx.lineTo(cx + x, y);
+          }
+          ctx.stroke();
+        });
+        ctx.filter = 'none';
+      } else if (phase === 'approval') {
+        const cyc = (t * 0.78) % 1;
+        const beat = Math.exp(-Math.pow((cyc - 0.14)/0.055, 2)) + 0.68 * Math.exp(-Math.pow((cyc - 0.32)/0.07, 2));
+        const g = ctx.createRadialGradient(cx, cy + r*0.08, 2, cx, cy + r*0.08, r*(0.68 + 0.24*beat));
+        g.addColorStop(0, `rgba(255,238,180,${0.62 + 0.34*beat})`);
+        g.addColorStop(0.5, `rgba(255,168,28,${0.36 + 0.44*beat})`);
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = g; ctx.fillRect(0,0,w,h);
+        if (cyc > 0.1) {
+          ctx.strokeStyle = `rgba(255,190,65,${(1 - cyc)*0.72})`; ctx.lineWidth = Math.max(1.6, r*0.065);
+          ctx.filter = `blur(${Math.max(0.8, r*0.025)}px)`;
+          ctx.beginPath(); ctx.arc(cx, cy, cyc * r * 0.92, 0, Math.PI*2); ctx.stroke();
+          ctx.filter = 'none';
+        }
+      }
+
+      ctx.globalCompositeOperation = 'source-over';
+      // 2. Subtle top-left curved glass dome specular reflection
+      const dome = ctx.createRadialGradient(cx - r*0.28, cy - r*0.42, r*0.04, cx - r*0.22, cy - r*0.32, r*0.62);
+      dome.addColorStop(0, 'rgba(255,255,255,0.22)');
+      dome.addColorStop(0.45, 'rgba(255,255,255,0.04)');
+      dome.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = dome; ctx.fillRect(0, 0, w, h);
+
+      // 3. Soft inner bottom crystal bounce rim
+      const rim = ctx.createLinearGradient(0, cy - r, 0, cy + r);
+      rim.addColorStop(0.0, 'rgba(255,255,255,0.06)');
+      rim.addColorStop(0.62, 'rgba(255,255,255,0.10)');
+      rim.addColorStop(0.92, 'rgba(200,228,255,0.45)');
+      rim.addColorStop(1.0, 'rgba(255,255,255,0.68)');
+      ctx.strokeStyle = rim; ctx.lineWidth = Math.max(1.4, r * 0.045);
+      ctx.beginPath(); ctx.arc(cx, cy, r - 0.8, 0, Math.PI*2); ctx.stroke();
+
+      ctx.restore();
+    }
+
+    function drawSpark(id, arr, color) {
+      const c = document.getElementById(id); if (!c) return;
+      const ctx = c.getContext('2d'), w = c.width, h = c.height; ctx.clearRect(0,0,w,h);
+      ctx.beginPath(); arr.forEach((v,i) => { const x=(i/(arr.length-1))*w, y=h-(v/100)*(h-4)-2; i===0?ctx.moveTo(x,y):ctx.lineTo(x,y); });
+      ctx.strokeStyle = color; ctx.lineWidth = 1.6; ctx.stroke();
+    }
+    function drawCompactDots(t) {
+      const c = document.getElementById('compactDots'); if (!c) return;
+      const ctx = c.getContext('2d'), w = c.width, h = c.height; ctx.clearRect(0,0,w,h);
+      for (let i=0; i<8; i++) {
+        ctx.fillStyle = `rgba(210,215,225,${(0.42+0.42*Math.sin(t*2.4+i*0.55)).toFixed(2)})`;
+        ctx.beginPath(); ctx.arc(6+i*12, h/2, 2.7, 0, Math.PI*2); ctx.fill();
+      }
+    }
+
+    const lsMap = { idle: 0, asking: 1, transferring: 2, done: 3 };
+    const astMap = { idle: 0, thinking: 1, tool: 2, replying: 3, approval: 4 };
+    let lw = 0, lh = 0, lastTs = 0;
+
+    function frame(ts) {
+      const dt = Math.min(0.032, Math.max(0.004, (ts - (lastTs || ts)) * 0.001));
+      lastTs = ts;
+      const t = ts * 0.001, dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const vw = stageWrap.clientWidth, vh = stageWrap.clientHeight;
+      const pw = Math.round(vw * dpr), ph = Math.round(vh * dpr);
+
+      if (pw !== lw || ph !== lh) { lw = pw; lh = ph; glCanvas.width = pw; glCanvas.height = ph; bgDirty = true; }
+      if (bgDirty && gl) {
+        paintDesktop(pw, ph, dpr);
+        gl.bindTexture(gl.TEXTURE_2D, bgTex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bgCanvas);
+      }
+
+      // True Under-Damped Hooke Spring Physics!
+      const tgt = getTarget(vw);
+      const curW = Math.max(120, stepSpring(S.spW, tgt.w, 220, 19, dt));
+      const curH = Math.max(32,  stepSpring(S.spH, tgt.h, 220, 19, dt));
+      const curY = Math.max(0,   stepSpring(S.spY, tgt.y, 240, 22, dt));
+      const curTopR = Math.max(0, stepSpring(S.spTopR, tgt.topR, 210, 20, dt));
+      const curBotR = Math.max(8, stepSpring(S.spBotR, tgt.botR, 210, 20, dt));
+      const rPop = Math.max(0, stepSpring(S.spRightPop, S.ast !== 'idle' ? 1 : 0, 190, 15, dt));
+
+      if (S.sheen > 0) { S.sheen += dt * 1.35; if (S.sheen >= 1) S.sheen = 0; }
+      if (S.rippleAge < 5.0) S.rippleAge += dt;
+
+      const ix = vw / 2 - curW / 2;
+      overlay.style.left = ix + 'px'; overlay.style.top = curY + 'px';
+      overlay.style.width = curW + 'px'; overlay.style.height = curH + 'px';
+      overlay.style.borderRadius = `${curTopR}px ${curTopR}px ${curBotR}px ${curBotR}px`;
+
+      // Sync LocalSend floating toast cleanly below dynamic island height
+      document.getElementById('lsFloatToast').style.top = (curY + curH + 14) + 'px';
+
+      const dropR = S.mode === 'expanded' ? 32 : 22, gap = 14;
+      const dropY = S.mode === 'expanded' ? curY + dropR + 10 : curY + curH / 2;
+      const rR = Math.max(0, dropR * Math.min(1.12, rPop));
+      const rCX = (ix + curW - 10) + rPop * (dropR + gap + 10);
+
+      const rHit = document.getElementById('rightHit');
+      rHit.classList.toggle('live', rPop > 0.35);
+      rHit.style.left = (rCX - dropR) + 'px'; rHit.style.top = (dropY - dropR) + 'px';
+      rHit.style.width = rHit.style.height = (dropR * 2) + 'px';
+
+      if (gl) {
+        gl.viewport(0, 0, pw, ph);
+        gl.useProgram(prog);
+        gl.uniform1i(loc.uBg, 0);
+        gl.uniform2f(loc.uRes, pw, ph);
+        gl.uniform1f(loc.uDpr, dpr);
+        gl.uniform1f(loc.uTime, t);
+        gl.uniform4f(loc.uIsland, (vw/2)*dpr, (curY + curH/2)*dpr, (curW/2)*dpr, (curH/2)*dpr);
+        gl.uniform2f(loc.uIslandR, curTopR*dpr, curBotR*dpr);
+        gl.uniform4f(loc.uRightDrop, rCX*dpr, dropY*dpr, rR*dpr, astMap[S.ast] || 0);
+        gl.uniform1i(loc.uLsPhase, lsMap[S.ls] || 0);
+        gl.uniform1f(loc.uLsProg, S.lsProg);
+        gl.uniform1f(loc.uSheen, S.sheen);
+        gl.uniform3f(loc.uRipple, S.rippleX, S.rippleY, S.rippleAge);
+        gl.uniform1f(loc.uRefractPx, OPT.refract);
+        gl.uniform1f(loc.uBevelW, OPT.bevelW);
+        gl.uniform1f(loc.uBevelD, OPT.bevelD);
+        gl.uniform1f(loc.uFrost, OPT.frost);
+        gl.uniform1f(loc.uAber, OPT.aber);
+        gl.uniform1f(loc.uClearMode, OPT.clearMode);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+      }
+
+      drawOrganicOrb(document.getElementById('assistantInnerOrb'), t, S.ast);
+      drawOrganicOrb(document.getElementById('agentMiniOrb'), t, S.ast);
+      drawSpark('cpuSpark', cpuHist, '#4ade80');
+      drawSpark('netDnSpark', [6,8,14,9,18,12,10,8,20,12,8,9], '#4ade80');
+      drawSpark('netUpSpark', [4,5,32,6,18,5,8,4,10,6,5,4], '#2dd4bf');
+      drawCompactDots(t);
+      requestAnimationFrame(frame);
+    }
+
+    window.addEventListener('resize', () => bgDirty = true);
+    goTab('controls', 0); setAst('thinking');
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>

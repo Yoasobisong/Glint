@@ -9,6 +9,7 @@ glint-render = { path = "../glint-render" }
 windows = { workspace = true, features = ["Win32_Graphics_Direct2D"] }
 
 [dev-dependencies]
+serde_json.workspace = true
 glint-platform = { path = "../glint-platform" }
 windows = { workspace = true, features = [
     "Win32_Graphics_Direct2D",

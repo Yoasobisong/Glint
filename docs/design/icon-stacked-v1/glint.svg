@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Glint — Layered Light</title>
+  <desc id="desc">The selected Glint icon: a lavender glass panel behind an ice-cyan glass panel, floating over a charcoal rounded tile.</desc>
+  <defs>
+    <filter id="shadow" x="-40%" y="-40%" width="180%" height="190%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="23"/></filter>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="12"/></filter>
+    <linearGradient id="tile" x1="180" y1="70" x2="760" y2="950" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#303339"/><stop offset=".36" stop-color="#161a20"/><stop offset="1" stop-color="#0c111a"/>
+    </linearGradient>
+    <linearGradient id="tileRim" x1="260" y1="60" x2="800" y2="940" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffffff" stop-opacity=".23"/><stop offset=".5" stop-color="#ffffff" stop-opacity=".025"/><stop offset="1" stop-color="#b1cbef" stop-opacity=".09"/>
+    </linearGradient>
+    <linearGradient id="rear" x1="353" y1="259" x2="706" y2="704" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#e9dfff" stop-opacity=".82"/><stop offset=".35" stop-color="#aca4e9" stop-opacity=".72"/><stop offset=".7" stop-color="#6d8fe2" stop-opacity=".67"/><stop offset="1" stop-color="#849bee" stop-opacity=".84"/>
+    </linearGradient>
+    <linearGradient id="rearSide" x1="520" y1="400" x2="610" y2="744" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#64649b"/><stop offset="1" stop-color="#3f5a9c"/>
+    </linearGradient>
+    <linearGradient id="front" x1="264" y1="385" x2="555" y2="794" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#e9ffff" stop-opacity=".9"/><stop offset=".3" stop-color="#b1e9f2" stop-opacity=".67"/><stop offset=".63" stop-color="#67b9d6" stop-opacity=".49"/><stop offset="1" stop-color="#87d3e6" stop-opacity=".8"/>
+    </linearGradient>
+    <linearGradient id="frontSide" x1="389" y1="410" x2="464" y2="795" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#5e8b9e"/><stop offset=".47" stop-color="#174660"/><stop offset="1" stop-color="#88cdd9"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="283" y1="389" x2="641" y2="810" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffffff" stop-opacity=".85"/><stop offset=".49" stop-color="#d0f2ff" stop-opacity=".25"/><stop offset="1" stop-color="#dcffff" stop-opacity=".76"/>
+    </linearGradient>
+    <radialGradient id="frontReflection" cx="336" cy="408" r="348" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#f4ffff" stop-opacity=".43"/><stop offset=".38" stop-color="#c6f8ff" stop-opacity=".14"/><stop offset="1" stop-color="#b1eaff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="top" x1="274" y1="401" x2="624" y2="438" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffffff" stop-opacity="0"/><stop offset=".19" stop-color="#ffffff" stop-opacity=".76"/><stop offset=".73" stop-color="#ffffff" stop-opacity=".3"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="tileClip"><rect x="56" y="56" width="912" height="912" rx="226"/></clipPath>
+    <clipPath id="frontClip"><rect x="231" y="382" width="438" height="407" rx="103"/></clipPath>
+    <!-- Restrict thickness to the exposed lower edge; do not hide the rear pane
+         under a full opaque rectangle inside the transparent front pane. -->
+    <mask id="frontThickness" maskUnits="userSpaceOnUse" x="210" y="365" width="490" height="460">
+      <rect x="231" y="396" width="438" height="407" rx="103" fill="white"/>
+      <rect x="231" y="382" width="438" height="407" rx="103" fill="black"/>
+    </mask>
+    <mask id="rearThickness" maskUnits="userSpaceOnUse" x="320" y="215" width="480" height="530">
+      <rect x="342" y="252" width="430" height="457" rx="104" fill="white"/>
+      <rect x="342" y="239" width="430" height="457" rx="104" fill="black"/>
+    </mask>
+  </defs>
+  <rect x="56" y="68" width="912" height="912" rx="226" fill="#051323" opacity=".2" filter="url(#soft)"/>
+  <rect x="56" y="56" width="912" height="912" rx="226" fill="url(#tile)"/>
+  <g clip-path="url(#tileClip)">
+    <g transform="rotate(13 558 469)">
+      <rect x="342" y="280" width="430" height="457" rx="104" fill="#03070f" opacity=".48" filter="url(#shadow)"/>
+      <rect x="342" y="252" width="430" height="457" rx="104" fill="url(#rearSide)" mask="url(#rearThickness)"/>
+      <rect x="342" y="239" width="430" height="457" rx="104" fill="url(#rear)"/>
+      <rect x="342" y="239" width="430" height="457" rx="104" fill="none" stroke="#ebeaff" stroke-opacity=".55" stroke-width="4"/>
+      <path d="M363 344C363 289 401 259 447 259H664" fill="none" stroke="#f6f3ff" stroke-opacity=".54" stroke-width="5" stroke-linecap="round"/>
+    </g>
+    <g transform="rotate(-11 450 586)">
+      <rect x="231" y="414" width="438" height="407" rx="103" fill="#000713" opacity=".32" filter="url(#shadow)"/>
+      <rect x="231" y="396" width="438" height="407" rx="103" fill="url(#frontSide)" mask="url(#frontThickness)"/>
+      <rect x="231" y="382" width="438" height="407" rx="103" fill="url(#front)"/>
+      <g clip-path="url(#frontClip)">
+        <rect x="231" y="382" width="438" height="407" fill="url(#frontReflection)"/>
+      </g>
+      <rect x="231" y="382" width="438" height="407" rx="103" fill="none" stroke="url(#rim)" stroke-width="4"/>
+      <path d="M253 482C253 426 286 403 335 403H552C592 403 617 417 633 447" fill="none" stroke="url(#top)" stroke-width="6" stroke-linecap="round"/>
+      <path d="M281 746C296 763 311 771 338 771H558C607 771 638 740 648 710" fill="none" stroke="#ddffff" stroke-opacity=".46" stroke-width="3.5" stroke-linecap="round"/>
+    </g>
+  </g>
+  <rect x="58" y="58" width="908" height="908" rx="224" fill="none" stroke="url(#tileRim)" stroke-width="2"/>
+</svg>

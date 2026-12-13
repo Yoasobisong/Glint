@@ -1,0 +1,586 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BrimDeck 硬件监控页 · 重新设计 v1</title>
+<style>
+  /* 只用 WPF 能直接画出来的东西：纯色、圆角矩形、1px 线、折线路径、透明度与位移动画。
+     没有 backdrop-filter、阴影、滤镜、混合模式、位图。 */
+  :root {
+    --surface:#000000; --tile:#141416; --tile-h:#1c1c1f; --tile-s:#232327; --track:#2b2b30; --line:#26262b;
+    --ink1:#ffffff; --ink2:#b9b9c0; --ink3:#7f7f88; --focus:#8ab4ff;
+    /* 现有“海洋”配色（MonitorColors.For, dark） */
+    --cpu:#5B9BFF; --eff:#45D1BD; --mem:#45D1BD; --gpu:#B294FF; --down:#5B9BFF; --up:#45D1BD; --disk:#45D1BD; --power:#5B9BFF; --fps:#B294FF;
+    --warn:#F0B54A; --crit:#FF6B5E;
+  }
+  .light {
+    --surface:#f4f4f6; --tile:#e8e8ec; --tile-h:#dfdfe5; --tile-s:#d5d5dd; --track:#cfcfd8; --line:#d6d6dd;
+    --ink1:#111113; --ink2:#46464d; --ink3:#70707a; --focus:#1F5FE0;
+    --cpu:#1F5FE0; --eff:#0B8F7E; --mem:#0B8F7E; --gpu:#7A4FD6; --down:#1F5FE0; --up:#0B8F7E; --disk:#0B8F7E; --power:#1F5FE0; --fps:#7A4FD6;
+    --warn:#B26A00; --crit:#D23F31;
+  }
+  * { box-sizing:border-box; }
+  html,body { margin:0; background:#101114; color:#e8e8ec; font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif; -webkit-font-smoothing:antialiased; }
+  .doc { max-width:1240px; margin:0 auto; padding:28px 20px 80px; }
+  h1 { font-size:22px; margin:0 0 6px; font-weight:600; }
+  h2 { font-size:16px; margin:36px 0 12px; font-weight:600; }
+  p.lead { margin:0 0 18px; color:#a4a4ad; font-size:13.5px; line-height:1.7; max-width:900px; }
+
+  .controls { display:flex; flex-wrap:wrap; gap:8px 18px; align-items:center; margin-bottom:12px; font-size:12.5px; color:#a4a4ad; }
+  .seg { display:inline-flex; background:#1b1c20; border-radius:8px; padding:2px; }
+  .seg button, .chip { all:unset; cursor:pointer; padding:5px 10px; border-radius:6px; font-size:12.5px; color:#b9b9c0; }
+  .seg button.on { background:#33353c; color:#fff; }
+  .chip { background:#1b1c20; border:1px solid #2a2b31; }
+  .chip.on { background:#2d3a55; border-color:#45618f; color:#fff; }
+  .seg button:focus-visible, .chip:focus-visible { outline:2px solid #8ab4ff; }
+
+  .stage { overflow-x:auto; border-radius:14px; background:linear-gradient(120deg,#b9c4d6 0%,#c9c2dc 50%,#e6d9cc 100%); padding:0 0 46px; min-height:470px; }
+  .panel { margin:0 auto; background:var(--surface); border-radius:0 0 26px 26px; position:relative; color:var(--ink1); transition:width .3s, height .3s; overflow:hidden; font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif; }
+  .topbar { height:34px; display:flex; align-items:center; padding:6px 20px 0; position:relative; opacity:.55; }
+  .tabs { display:flex; gap:2px; background:var(--tile); border-radius:9px; padding:2px; }
+  .tabs span { width:27px; height:22px; border-radius:7px; display:grid; place-items:center; color:var(--ink2); }
+  .tabs span.on { background:var(--tile-s); color:var(--ink1); }
+  .clock { position:absolute; left:0; right:0; text-align:center; font-size:12px; color:var(--ink3); pointer-events:none; }
+  .gear { margin-left:auto; color:var(--ink2); }
+  .page { position:absolute; left:20px; right:20px; top:34px; display:flex; gap:16px; }
+  .page.stack { flex-direction:column; gap:10px; }
+  .left { flex:1; min-width:0; min-height:0; display:flex; gap:8px; }
+  .grid { flex:1; display:grid; gap:8px; min-width:0; min-height:0; }
+
+  /* 卡片：名字 + 大数字 + 一条趋势，六块同一套语法 */
+  .tile { all:unset; box-sizing:border-box; display:flex; flex-direction:column; min-width:0; min-height:0; background:var(--tile); border-radius:12px; padding:7px 10px 8px; cursor:pointer; overflow:hidden; transition:background .15s; }
+  .tile:hover { background:var(--tile-h); }
+  .tile:active { background:var(--tile-s); }
+  .tile:focus-visible, .rail button:focus-visible, .list button:focus-visible, .d-close:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
+  .t-head { display:flex; justify-content:space-between; align-items:baseline; gap:6px; font-size:11px; line-height:14px; white-space:nowrap; }
+  .t-label { color:var(--ink2); font-weight:600; display:flex; align-items:center; gap:4px; }
+  .t-label .go { color:var(--ink3); font-weight:400; }
+  .dot { width:6px; height:6px; border-radius:50%; flex:none; }
+  .t-aux { color:var(--ink3); overflow:hidden; text-overflow:ellipsis; }
+  .t-val { display:flex; align-items:baseline; gap:3px; white-space:nowrap; margin-top:1px; }
+  .t-val b { font-size:23px; line-height:26px; font-weight:600; color:var(--ink1); }
+  .t-val i { font-style:normal; font-size:11px; color:var(--ink3); }
+  .t-val .pre { font-size:13px; margin-right:1px; }
+  .t-sub { font-size:10.5px; line-height:14px; color:var(--ink3); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .t-viz { flex:1; min-height:0; margin-top:4px; display:flex; flex-direction:column; justify-content:flex-end; gap:3px; }
+  .tile.xl { padding:10px 12px 11px; } .tile.xl .t-val b { font-size:30px; line-height:34px; } .tile.xl .t-head { font-size:12px; }
+  .tile.md, .tile.sm { padding:6px 10px 7px; }
+  .t-row { display:flex; justify-content:space-between; align-items:baseline; gap:6px; white-space:nowrap; font-size:11px; line-height:18px; }
+  .tkv { display:grid; grid-template-columns:auto 1fr; gap:2px 10px; font-size:10.5px; line-height:14px; color:var(--ink3); margin-bottom:auto; }
+  .tkv b { font-weight:400; color:var(--ink2); text-align:right; }
+  .tvol { display:grid; grid-template-columns:20px 1fr auto; align-items:center; gap:8px; font-size:10.5px; color:var(--ink3); }
+  .tvol b { font-weight:400; color:var(--ink2); }
+  .t-row .t-val b { font-size:15px; line-height:18px; } .t-row .t-val i { font-size:10px; }
+  .tile.md .t-row .t-val b { font-size:17px; line-height:20px; }
+  .lv-warn b, .lv-warn > b { color:var(--warn) !important; } .lv-crit b, .lv-crit > b { color:var(--crit) !important; }
+
+  .sparkbox { flex:1; min-height:8px; position:relative; }
+  svg.spark { position:absolute; inset:0; width:100%; height:100%; overflow:visible; }
+  svg.spark .line { fill:none; stroke-width:1.5; stroke-linejoin:round; stroke-linecap:round; vector-effect:non-scaling-stroke; }
+  svg.spark .area { opacity:.12; stroke:none; }
+  .chart svg.spark .line { stroke-width:2; }
+  .strip { display:flex; gap:1.5px; height:5px; flex:none; }
+  .strip i { flex:1; border-radius:1px; background:var(--cpu); transition:opacity .4s; }
+  .strip i.e { background:var(--eff); } .strip i.gap { margin-left:3px; }
+  .meter { height:6px; border-radius:3px; background:var(--track); position:relative; overflow:hidden; flex:none; }
+  .meter i { position:absolute; left:0; top:0; bottom:0; border-radius:3px; background:var(--c); transition:width .4s; }
+  .meter i.soft { opacity:.38; }
+  .meter.thin { height:3px; }
+  .vols { display:flex; gap:8px; }
+  .vols span { flex:1; display:flex; align-items:center; gap:4px; font-size:9.5px; color:var(--ink3); min-width:0; }
+  .vols .meter { flex:1; height:4px; }
+
+  /* 选中一块后：左边变成一列小导航，中间是这一项的详情 */
+  .rail { display:flex; flex-direction:column; gap:3px; width:104px; flex:none; min-height:0; }
+  .rail button { all:unset; box-sizing:border-box; flex:1; min-height:0; display:flex; align-items:center; justify-content:space-between; gap:4px; padding:0 8px 0 11px; border-radius:8px; font-size:11px; color:var(--ink2); cursor:pointer; position:relative; white-space:nowrap; }
+  .rail button:hover { background:var(--tile); }
+  .rail button b { color:var(--ink1); font-weight:600; font-size:11.5px; }
+  .rail button.sel { background:var(--tile-s); color:var(--ink1); }
+  .rail button.sel::before { content:''; position:absolute; left:4px; top:26%; bottom:26%; width:2.5px; border-radius:2px; background:var(--c); }
+  .detail { flex:1; min-width:0; min-height:0; background:var(--tile); border-radius:12px; padding:8px 12px 10px; display:flex; flex-direction:column; gap:6px; }
+  .d-head { display:flex; align-items:baseline; gap:8px; white-space:nowrap; min-width:0; flex:none; }
+  .d-title { font-size:12px; font-weight:600; color:var(--ink2); }
+  .d-fig { font-size:18px; line-height:22px; font-weight:600; color:var(--ink1); } .d-fig i { font-style:normal; font-size:11px; font-weight:400; color:var(--ink3); margin-left:2px; }
+  .d-meta { font-size:11px; color:var(--ink3); overflow:hidden; text-overflow:ellipsis; flex:1; min-width:0; }
+  .d-close { all:unset; cursor:pointer; margin-left:auto; width:20px; height:20px; border-radius:6px; display:grid; place-items:center; color:var(--ink3); font-size:14px; align-self:center; flex:none; }
+  .d-close:hover { background:var(--tile-s); color:var(--ink1); }
+  .chart { flex:1; min-height:22px; position:relative; }
+  .chart .g { position:absolute; left:0; right:0; height:1px; background:var(--line); }
+  .chart .g span { position:absolute; right:0; top:-6px; font-size:9.5px; line-height:13px; color:var(--ink3); background:var(--tile); padding-left:6px; }
+  .chart .plot { position:absolute; left:0; top:0; bottom:0; }
+  .chart .xh { position:absolute; top:0; bottom:0; width:1px; background:var(--ink3); display:none; pointer-events:none; }
+  .cap { font-size:10.5px; color:var(--ink3); display:flex; gap:10px; align-items:center; white-space:nowrap; flex:none; }
+  .key { display:inline-flex; align-items:center; gap:4px; } .key::before { content:''; width:8px; height:8px; border-radius:2px; background:var(--c); }
+  .key.ln::before { height:2px; width:10px; border-radius:1px; }
+  .cores { display:flex; align-items:stretch; gap:2px; height:38px; flex:none; }
+  .core { flex:1; max-width:16px; background:var(--track); border-radius:3px; position:relative; overflow:hidden; }
+  .core i { position:absolute; left:0; right:0; bottom:0; background:var(--cpu); transition:height .4s; min-height:2px; }
+  .core.e i { background:var(--eff); } .core.gap { margin-left:6px; }
+  .engines { display:grid; grid-template-columns:1fr 1fr; gap:3px 14px; flex:none; }
+  .eng { display:grid; grid-template-columns:52px 1fr 30px; align-items:center; gap:6px; font-size:10.5px; color:var(--ink3); }
+  .eng b { font-weight:400; color:var(--ink2); text-align:right; }
+  .eng .meter { height:4px; }
+  .segbar { display:flex; gap:2px; height:26px; flex:none; }
+  .segbar div { border-radius:4px; display:flex; align-items:center; padding:0 7px; font-size:11px; font-weight:600; white-space:nowrap; overflow:hidden; min-width:0; transition:flex-grow .4s; }
+  .rows { display:flex; flex-direction:column; gap:2px; flex:1; min-height:0; justify-content:space-evenly; }
+  .vrow { display:grid; grid-template-columns:74px 1fr 104px 40px; align-items:center; gap:8px; font-size:11px; color:var(--ink2); white-space:nowrap; }
+  .vrow em { font-style:normal; color:var(--ink3); margin-left:4px; }
+  .vrow .r { text-align:right; color:var(--ink3); } .vrow .r b { color:var(--ink1); font-weight:600; }
+  .kv { display:flex; flex-wrap:wrap; gap:2px 14px; font-size:11px; color:var(--ink3); flex:none; } .kv b { color:var(--ink1); font-weight:600; }
+  .pick { display:inline-flex; background:var(--track); border-radius:6px; padding:1.5px; font-size:10.5px; flex:none; align-self:center; }
+  .pick button { all:unset; cursor:pointer; padding:1px 7px; border-radius:5px; color:var(--ink2); } .pick button.on { background:var(--tile-h); color:var(--ink1); }
+  .short .d-extra { display:none; }
+
+  /* 进程列表：CPU 与内存同时显示，点表头排序 */
+  .list { flex:none; min-height:0; display:flex; flex-direction:column; }
+  .l-head, .l-row { display:grid; grid-template-columns:16px 1fr 46px 64px; align-items:center; column-gap:8px; }
+  .l-head { height:24px; font-size:10.5px; color:var(--ink3); border-bottom:1px solid var(--line); flex:none; }
+  .l-head button { all:unset; cursor:pointer; white-space:nowrap; border-radius:4px; }
+  .l-head .name { grid-column:1 / 3; } .l-head .num { text-align:right; }
+  .l-head button.on { color:var(--ink1); font-weight:600; }
+  .l-row { all:unset; box-sizing:border-box; display:grid; grid-template-columns:16px 1fr 46px 64px; align-items:center; column-gap:8px; height:22px; font-size:12px; cursor:pointer; border-radius:6px; padding:0 4px; margin:0 -4px; width:calc(100% + 8px); }
+  .l-row:hover { background:var(--tile); } .l-row.sel { background:var(--tile-s); }
+  .l-row .ic { width:14px; height:14px; border-radius:4px; font-size:9px; display:grid; place-items:center; color:#fff; font-weight:700; }
+  .l-row .nm { color:var(--ink1); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .l-row .v { text-align:right; color:var(--ink3); font-variant-numeric:tabular-nums; } .l-row .v.on { color:var(--ink1); }
+  .l-rows { flex:1; min-height:0; overflow:hidden; }
+  .l-foot { height:28px; margin-top:2px; border-radius:8px; background:var(--tile); display:flex; align-items:center; gap:8px; padding:0 6px 0 10px; font-size:11px; color:var(--ink2); flex:none; white-space:nowrap; }
+  .l-foot[hidden] { display:none; }
+  .l-foot span { flex:1; overflow:hidden; text-overflow:ellipsis; }
+  .l-foot button { all:unset; cursor:pointer; padding:2px 9px; border-radius:6px; background:var(--tile-s); color:var(--ink1); font-size:11px; }
+  .l-foot button.danger { color:var(--crit); }
+
+  #tip { position:fixed; z-index:9; display:none; pointer-events:none; background:#2a2b31; color:#fff; font-size:11.5px; line-height:1.5; padding:5px 9px; border-radius:7px; border:1px solid #3a3b42; white-space:nowrap; }
+
+  .note { font-size:12px; color:#8a8a93; margin:10px 2px 0; }
+  .cols { display:grid; grid-template-columns:1fr 1fr; gap:22px; }
+  @media (max-width:900px){ .cols { grid-template-columns:1fr; } }
+  .card { background:#17181c; border:1px solid #24252b; border-radius:12px; padding:14px 16px; }
+  .card h3 { margin:0 0 8px; font-size:13.5px; font-weight:600; }
+  ol, ul { margin:0; padding-left:20px; font-size:13px; line-height:1.75; color:#c4c4cc; }
+  li b { color:#fff; font-weight:600; }
+  code { font-family:"Cascadia Code",Consolas,monospace; font-size:12px; background:#22232a; padding:1px 5px; border-radius:4px; color:#cfd6e6; }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  th, td { text-align:left; padding:7px 10px; border-bottom:1px solid #24252b; vertical-align:top; color:#c4c4cc; line-height:1.6; }
+  th { color:#8a8a93; font-weight:600; font-size:12px; }
+  img.now { width:100%; max-width:880px; border-radius:10px; display:block; }
+</style>
+</head>
+<body>
+<div class="doc">
+  <h1>硬件监控页 · 重新设计 v1</h1>
+  <p class="lead">可以点的原型，数据是模拟的。点任意一块看详情，再点一次（或右上角 ×、Esc）回到总览；点进程表头换排序，点一行进程出操作条。上方可以切面板尺寸、显示项、主题和高负载状态。只用了 WPF 能直接画的元素，下面有逐项对照。没有改动项目里的任何文件。</p>
+
+  <div class="controls">
+    <span>面板尺寸</span>
+    <span class="seg" id="sizes">
+      <button data-w="480" data-h="150">最小 480×150</button>
+      <button data-w="760" data-h="240" class="on">默认 760×240</button>
+      <button data-w="1100" data-h="400">最大 1100×400</button>
+      <button data-w="480" data-h="400">窄高 480×400</button>
+    </span>
+    <span>主题</span>
+    <span class="seg" id="themes"><button data-t="dark" class="on">深色</button><button data-t="light">浅色</button></span>
+    <button class="chip" id="stress">高负载演示</button>
+  </div>
+  <div class="controls">
+    <span>显示的内容</span>
+    <span id="items"></span>
+  </div>
+
+  <div class="stage">
+    <div class="panel" id="panel">
+      <div class="topbar">
+        <div class="tabs">
+          <span><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 13V9M6 13V6M10 13V8M14 13V3"/></svg></span>
+          <span><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6 12V3l7-1v9"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="11" r="1.8"/></svg></span>
+          <span class="on"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M1 8h3l2-5 3 10 2-5h4"/></svg></span>
+          <span><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="3" y="3" width="10" height="11" rx="2"/><path d="M6 3V2h4v1M6 7h4M6 10h4"/></svg></span>
+          <span><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.5" y="5" width="11" height="6" rx="2"/><path d="M14.5 7v2"/></svg></span>
+        </div>
+        <div class="clock">18:10</div>
+        <div class="gear"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></svg></div>
+      </div>
+      <div class="page" id="page"></div>
+    </div>
+  </div>
+  <p class="note">顶栏（页签、时钟、设置）照现有样子画的，不在这次设计范围内，所以压暗了。</p>
+
+  <h2>现在的页面，问题在哪</h2>
+  <div class="cols">
+    <div><img class="now" src="../zh-CN/images/monitor.png" alt="现有的系统监控页截图"></div>
+    <div class="card">
+      <ol>
+        <li><b>读数没有名字。</b>C / G / M 三个字母圆环、行尾孤零零的 41 °C、“C: +2”、“均值 84 W”、内存下面那条细线，全靠悬停提示解释。内存的提示里甚至要写“（下方细线）”。</li>
+        <li><b>面积给错了对象。</b>每核心的柱子占了读数区最大的一块，每根柱上还多一条频率横线；而温度、显存、功耗这些更常看的数挤在小灰字里。</li>
+        <li><b>GPU 小方块一根轴画两种量。</b>填充高度是占用率，横线是显存占比，不看提示读不出来。</li>
+        <li><b>六行六种画法。</b>表盘+曲线、柱、双条、两段曲线、条、曲线+文字+电池；数字的起点不在一条竖线上，曲线宽度和位置各不相同。</li>
+        <li><b>关键操作没有入口。</b>点小表盘换主次、点 GPU 大读数切显卡、指向核心看频率，页面上看不出能点。</li>
+        <li><b>进程列表一次只给一个数。</b>要看内存得切换排序，右侧名字和数字之间是大片空白。</li>
+        <li><b>排版规则多到要靠文档讲。</b>“页面顺序”那段说明有一整段；代码里是 一行/两行/块 × 硬盘行数 × 功耗行数 × 帧率行 × 回滞 的组合。</li>
+        <li><b>曲线不能比较。</b>上传、下载各按自己的最大值缩放，同样高的波形可能差一百倍；所有曲线都没有刻度。</li>
+      </ol>
+    </div>
+  </div>
+
+  <h2>新设计的规则</h2>
+  <div class="cols">
+    <div class="card">
+      <h3>总览：一块一个指标</h3>
+      <ul>
+        <li>每块都是同一套：<b>名字 → 大数字 → 一条趋势</b>，右上角放这一项最该顺带知道的数（温度、上传、电量）。看一眼就知道每个数是什么。</li>
+        <li>数字永远用正文色；颜色只画在曲线和条上。到了偏高/紧张才把数字染成警告色，并在名字前加一个圆点，沿用现有的 80% / 92% 阈值。</li>
+        <li>每核心的情况在 CPU 卡片底部缩成一条 5 像素高的热力条：一眼能看出“是不是只有几个核在跑”，不再占一大片。</li>
+        <li>内存和硬盘变化慢，用条而不是曲线；现有采样里本来也没有内存历史。</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>详情：点一块，就地展开</h3>
+      <ul>
+        <li>卡片名字后面始终有一个 <b>›</b>，表示能点。点开后六块收成左边一列小导航（数字还在），中间给这一项完整的图。</li>
+        <li>详情里才出现带刻度的 60 秒曲线、各核心柱、显卡各引擎、内存构成、每个分区、功耗拆分。曲线上移动鼠标有十字线读数。</li>
+        <li>切显卡是详情里一个看得见的分段按钮，不再是“点大数字”。</li>
+        <li>上传下载画在同一根轴的上下两侧，同一个刻度。</li>
+        <li>只选了一项时，直接显示它的详情（等同现在“只选一项占满页面”）。</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>进程列表</h3>
+      <ul>
+        <li>CPU 和内存两列同时显示，点表头排序，当前排序列加粗带 ▾。</li>
+        <li>打开 CPU 或内存的详情时，列表自动按那一项排序。</li>
+        <li>点一行，列表底部出现操作条（打开 / 结束进程，结束仍需二次确认），不再弹出遮住读数的浮卡。</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>尺寸规则（取代现在的排版阶梯）</h3>
+      <ul>
+        <li>卡片行数：项数 ≤ 3 或高度不够两行（每行至少 44）时 1 行，否则 2 行；列数 = 项数 ÷ 行数向上取整。</li>
+        <li>卡片内容按自身高度分四档：≥120 多一行副信息；≥76 标准；≥56 名字和数字并排 + 趋势；更矮只剩名字、数字和一条细条。</li>
+        <li>进程列表：宽 ≥ 560 放右侧（占 38%，220–420）；窄而高（≥ 250）放下方；否则不显示。</li>
+        <li>不再需要“页面顺序”拖动：卡片顺序固定，设置里只剩“显示哪些”。</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>WPF 实现对照</h2>
+  <div class="card">
+    <table>
+      <tr><th style="width:22%">原型里的元素</th><th style="width:40%">WPF 怎么画</th><th>可以直接复用的现有代码</th></tr>
+      <tr><td>卡片</td><td>自绘 <code>FrameworkElement</code>：<code>DrawRoundedRectangle</code> 底 + <code>FormattedText</code> + 趋势；悬停/按下换底色</td><td><code>FigureGauge</code> 的 <code>DrawingCache</code> 文字缓存、<code>PressFeedback</code>、<code>Eased</code></td></tr>
+      <tr><td>卡片网格</td><td><code>Grid</code> 星号行列（或 <code>UniformGrid</code>），行列数一条公式算出</td><td>取代 <code>MonitorLayout</code> 里的 <code>MetricsMode</code> / <code>StorageLines</code> / <code>PowerLines</code> / <code>FrameLine</code></td></tr>
+      <tr><td>趋势曲线与淡填充</td><td><code>StreamGeometry</code> 折线，同一路径闭合后以 12% 透明度填充</td><td><code>MonitorDraw.Sparkline</code></td></tr>
+      <tr><td>核心热力条、核心柱</td><td>循环 <code>DrawRoundedRectangle</code>，亮度分档用冻结的画刷</td><td><code>CoreMatrix</code>、<code>ColumnGraph</code>（去掉频率横线，频率放提示里）</td></tr>
+      <tr><td>条、分段条</td><td>两到三个圆角矩形，段与段之间留 2 像素底色</td><td><code>MemoryBlock.Bar</code>、<code>StorageBlock.Bar</code></td></tr>
+      <tr><td>总览 ↔ 详情切换</td><td>同一个 <code>Grid</code> 换列定义，新旧内容交叉淡入</td><td><code>MonitorCrossfade.Swap</code>、<code>Motion</code></td></tr>
+      <tr><td>十字线读数</td><td><code>OnMouseMove</code> 由横坐标算索引，<code>DrawLine</code> + <code>ToolTip</code></td><td><code>ColumnGraph.OnMouseMove</code> 已经是这个做法</td></tr>
+      <tr><td>进程列表两列、表头排序</td><td>现有自绘列表多画一列，表头两个命中区</td><td><code>ProcessListView</code> 的 <code>_sortRects</code>；操作条复用 <code>ProcessCard</code> 的两个按钮和二次确认</td></tr>
+      <tr><td>没有用到的</td><td colspan="2">模糊、阴影、滤镜、混合模式、位图、渐变遮罩都没用。所有图形都是纯色圆角矩形、直线和折线。</td></tr>
+    </table>
+  </div>
+
+  <h2>数据来源（不需要新增采样）</h2>
+  <div class="card">
+    <table>
+      <tr><th style="width:22%">显示的内容</th><th>取自 <code>MonitorSnapshot</code></th></tr>
+      <tr><td>CPU 卡片与详情</td><td><code>Cpu.Usage</code>、<code>Cpu.Temperature</code>、<code>Cpu.FrequencyMhz</code>、<code>Cpu.Cores[]</code>（分组、占用、频率）、<code>CpuHistory</code></td></tr>
+      <tr><td>GPU 卡片与详情</td><td><code>Gpu.Usage</code>、<code>Temperature</code>、<code>DedicatedBytes / DedicatedTotal</code>、<code>Engines[]</code>、<code>GpuHistory</code>、<code>Gpus[]</code>（切换）</td></tr>
+      <tr><td>内存</td><td><code>Memory.Used / Cached / Total / CommitUsed / CommitLimit</code></td></tr>
+      <tr><td>网络</td><td><code>Network.DownBytesPerSecond / UpBytesPerSecond / DownTotalBytes / UpTotalBytes</code>、<code>DownHistory</code>、<code>UpHistory</code></td></tr>
+      <tr><td>硬盘</td><td><code>Storage[]</code>：盘符、已用、容量、温度</td></tr>
+      <tr><td>电源</td><td><code>Power.Watts / Parts / Estimated</code>、<code>PowerHistory</code>、<code>PowerSummary</code>（均值、峰值）、<code>Battery</code></td></tr>
+      <tr><td>帧率</td><td><code>Frames.PerSecond / Program / Refresh / History</code></td></tr>
+      <tr><td>进程</td><td><code>Processes.Top / ByMemory</code>（两个数每行本来都有）</td></tr>
+    </table>
+  </div>
+</div>
+<div id="tip"></div>
+
+<script>
+// ---------- 模拟数据 ----------
+const N = 60;
+const rnd = (a, b) => a + Math.random() * (b - a), clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const mean = a => a.reduce((s, v) => s + v, 0) / Math.max(1, a.length);
+const S = {
+  cpu: { v: .3, hist: [], temp: 62, ghz: 3.41, cores: Array.from({ length: 20 }, (_, i) => ({ g: i < 12 ? 0 : 1, v: rnd(.05, .6), base: rnd(.05, .55) })) },
+  gpu: { v: .36, hist: [], temp: 57, vram: 2.1, vramTotal: 8, adapter: 0, eng: [['3D', .36], ['计算', .02], ['复制', .01], ['视频解码', .12], ['视频编码', 0], ['视频处理', .03]] },
+  mem: { used: 18.4, cached: 6.2, total: 32, commit: 24.1, limit: 40 },
+  net: { down: 3.4e6, up: 4.2e5, dh: [], uh: [], td: 2.31e9, tu: 3.1e8 },
+  disk: [{ l: 'C:', name: '系统', used: 212, total: 477, temp: 41 }, { l: 'D:', name: '数据', used: 640, total: 1863, temp: 38 }, { l: 'E:', name: '游戏', used: 350, total: 477, temp: null }],
+  power: { w: 79, hist: [], cpu: 31, gpu: 28, batt: 82, eta: '0:38', health: 93 },
+  fps: { v: 144, hist: [], app: 'Cyberpunk2077.exe', hz: 165 },
+  procs: [
+    { n: 'Visual Studio Code', c: '#2F80ED', cpu: 9.1, mem: 1840, k: 14 }, { n: 'Google Chrome', c: '#E8710A', cpu: 6.3, mem: 2950, k: 23 },
+    { n: 'Cursor', c: '#555B66', cpu: 3.7, mem: 1320, k: 11 }, { n: '桌面窗口管理器', c: '#3A7BD5', cpu: 2.1, mem: 310, k: 1 },
+    { n: 'Docker Desktop', c: '#1D91E0', cpu: 1.2, mem: 3200, k: 6 }, { n: 'Windows 资源管理器', c: '#D9A21B', cpu: .9, mem: 220, k: 1 },
+    { n: '网易云音乐', c: '#D43C33', cpu: .6, mem: 410, k: 5 }, { n: 'Windows PowerShell', c: '#2B579A', cpu: .5, mem: 95, k: 2 },
+    { n: '微信', c: '#2AAE67', cpu: .4, mem: 680, k: 8 }, { n: 'BrimDeck', c: '#7A4FD6', cpu: .3, mem: 140, k: 1 },
+    { n: 'Steam', c: '#1B2838', cpu: .2, mem: 260, k: 7 }, { n: 'Windows 安全中心', c: '#0F6CBD', cpu: .2, mem: 180, k: 2 },
+    { n: 'OneDrive', c: '#0A64C8', cpu: .1, mem: 120, k: 1 }, { n: 'Everything', c: '#E0782F', cpu: .1, mem: 60, k: 1 }
+  ]
+};
+let stress = false;
+function step() {
+  const c = S.cpu;
+  c.cores.forEach(k => { k.base = clamp(k.base + rnd(-.04, .04), .03, .7); k.v = clamp((stress ? .9 + rnd(-.05, .1) : k.base) + rnd(-.08, .08), 0, 1); });
+  c.v = mean(c.cores.map(k => k.v)); c.temp += ((44 + c.v * 55) - c.temp) * .25; c.ghz = clamp(2.2 + c.v * 2.6 + rnd(-.1, .1), .8, 5.2);
+  const g = S.gpu;
+  g.v = clamp(g.v + ((stress ? .97 : .34) - g.v) * .18 + rnd(-.05, .05), .02, 1);
+  g.temp += ((42 + g.v * 45) - g.temp) * .2; g.vram = clamp(g.vram + rnd(-.05, .05) + (stress ? .25 : 0), 1.2, stress ? 7.6 : 3.2);
+  g.eng[0][1] = g.v; g.eng[3][1] = clamp(g.eng[3][1] + rnd(-.03, .03), 0, .3);
+  const m = S.mem;
+  m.used = clamp(m.used + rnd(-.15, .15) + (stress ? .5 : 0), 12, stress ? 30.4 : 21); m.cached = clamp(m.total - m.used - 2, 0, 6.2); m.commit = m.used * 1.3;
+  const n = S.net;
+  n.down = clamp(n.down * rnd(.75, 1.3) + (3.2e6 - n.down) * .12, 2e4, 2.4e7); if (Math.random() < .04) n.down = rnd(6e6, 1.4e7);
+  n.up = clamp(n.up * rnd(.8, 1.25) + (4e5 - n.up) * .12, 5e3, 3e6); n.td += n.down; n.tu += n.up;
+  const p = S.power;
+  p.cpu = 8 + c.v * 70; p.gpu = 6 + g.v * 95; p.w = p.cpu + p.gpu + 18 + rnd(-2, 2);
+  S.fps.v = clamp(S.fps.v + rnd(-9, 9), stress ? 48 : 110, stress ? 80 : 165);
+  S.procs.forEach((q, i) => { q.home ??= q.cpu; q.cpu = clamp(q.cpu + (q.home - q.cpu) * .2 + rnd(-.4, .4) * (i < 4 ? 1.5 : .3) + (stress && i === 0 ? 6 : 0), 0, stress && i === 0 ? 62 : 14); q.mem = clamp(q.mem + rnd(-12, 12), 40, 6000); });
+  const push = (a, v) => { a.push(v); if (a.length > N) a.shift(); };
+  push(c.hist, c.v); push(g.hist, g.v); push(n.dh, n.down); push(n.uh, n.up); push(p.hist, p.w); push(S.fps.hist, S.fps.v);
+}
+for (let i = 0; i < N; i++) step();
+
+// ---------- 格式 ----------
+const pct = v => Math.round(v * 100);
+const rate = b => b >= 1e6 ? { n: (b / 1e6).toFixed(b >= 1e7 ? 0 : 1), u: 'MB/s' } : { n: Math.round(b / 1e3) + '', u: 'KB/s' };
+const total = b => b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : Math.round(b / 1e6) + ' MB';
+const gb = v => v >= 1000 ? (v / 1000).toFixed(1) + ' TB' : Math.round(v) + ' GB';
+const memText = mb => mb >= 1000 ? (mb / 1024).toFixed(1) + ' GB' : Math.round(mb) + ' MB';
+const lvl = s => s >= .92 ? 'lv-crit' : s >= .8 ? 'lv-warn' : '';              // ReadingLevels.ElevatedShare / CriticalShare
+const heat = (t, w, c) => t >= c ? 'lv-crit' : t >= w ? 'lv-warn' : '';
+const lvColor = l => l === 'lv-crit' ? 'var(--crit)' : l === 'lv-warn' ? 'var(--warn)' : '';
+const diskUsed = () => S.disk.reduce((s, d) => s + d.used, 0), diskAll = () => S.disk.reduce((s, d) => s + d.total, 0);
+
+const ORDER = ['cpu', 'gpu', 'mem', 'net', 'disk', 'power', 'fps'];
+const META = { cpu: ['CPU', 'var(--cpu)'], gpu: ['GPU', 'var(--gpu)'], mem: ['内存', 'var(--mem)'], net: ['网络', 'var(--down)'], disk: ['硬盘', 'var(--disk)'], power: ['电源', 'var(--power)'], fps: ['帧率', 'var(--fps)'], list: ['进程列表', ''] };
+// 每块：n 大数字, u 单位, pre 数字前的小记号, aux 右上角, sub 副信息, lv 状态, short 侧栏里的短写
+const V = {
+  cpu: () => ({ n: pct(S.cpu.v), u: '%', aux: Math.round(S.cpu.temp) + ' °C', sub: S.cpu.ghz.toFixed(2) + ' GHz · 20 个逻辑处理器', lv: lvl(S.cpu.v) || heat(S.cpu.temp, 85, 95), short: pct(S.cpu.v) + '%' }),
+  gpu: () => ({ n: pct(S.gpu.v), u: '%', aux: Math.round(S.gpu.temp) + ' °C', sub: '显存 ' + S.gpu.vram.toFixed(1) + ' / ' + S.gpu.vramTotal + ' GB', lv: lvl(S.gpu.v) || heat(S.gpu.temp, 80, 90), short: pct(S.gpu.v) + '%' }),
+  mem: () => ({ n: S.mem.used.toFixed(1), u: '/ ' + S.mem.total + ' GB', aux: pct(S.mem.used / S.mem.total) + '%', sub: '缓存 ' + S.mem.cached.toFixed(1) + ' GB', lv: lvl(S.mem.used / S.mem.total), short: pct(S.mem.used / S.mem.total) + '%' }),
+  net: () => { const d = rate(S.net.down), u = rate(S.net.up); return { n: d.n, u: d.u, pre: '<span class="pre" style="color:var(--down)">↓</span>', aux: '<span style="color:var(--up)">↑</span> ' + u.n + ' ' + u.u, sub: '当天 ↓ ' + total(S.net.td) + ' · ↑ ' + total(S.net.tu), lv: '', short: '↓ ' + d.n + ' ' + d.u[0] }; },
+  disk: () => ({ n: gb(diskUsed()).split(' ')[0], u: gb(diskUsed()).split(' ')[1] + ' / ' + gb(diskAll()), aux: Math.max(...S.disk.map(d => d.temp || 0)) + ' °C', sub: S.disk.length + ' 个分区', lv: lvl(Math.max(...S.disk.map(d => d.used / d.total))), short: pct(diskUsed() / diskAll()) + '%' }),
+  power: () => ({ n: Math.round(S.power.w), u: 'W', aux: '电池 ' + S.power.batt + '% · 充电', sub: '均值 ' + Math.round(mean(S.power.hist)) + ' W · 峰值 ' + Math.round(Math.max(...S.power.hist)) + ' W', lv: '', short: Math.round(S.power.w) + ' W' }),
+  fps: () => ({ n: Math.round(S.fps.v), u: 'FPS', aux: S.fps.hz + ' Hz', sub: S.fps.app, lv: '', short: Math.round(S.fps.v) + '' })
+};
+
+// ---------- 小工具 ----------
+const el = h => { const t = document.createElement('template'); t.innerHTML = h.trim(); return t.content.firstChild; };
+const svg = (tag, attrs) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
+let live = [];
+const L = fn => { live.push(fn); fn(); };
+const tip = document.getElementById('tip');
+function showTip(html, x, y) { tip.innerHTML = html; tip.style.display = 'block'; const r = tip.getBoundingClientRect(); tip.style.left = clamp(x + 12, 4, innerWidth - r.width - 4) + 'px'; tip.style.top = (y - r.height - 10 < 4 ? y + 16 : y - r.height - 10) + 'px'; }
+const hideTip = () => tip.style.display = 'none';
+document.addEventListener('mousemove', e => { const t = e.target.closest && e.target.closest('[data-tip]'); if (t) showTip(t.dataset.tip, e.clientX, e.clientY); else if (!e.target.closest || !e.target.closest('.chart')) hideTip(); });
+
+// 折线 + 淡填充（WPF: StreamGeometry）。lines: [{data, color, max, base, dir, span}]；o.tip(i) 给十字线读数
+function spark(host, lines, o = {}) {
+  const s = svg('svg', { viewBox: '0 0 100 100', preserveAspectRatio: 'none', class: 'spark' });
+  const parts = lines.map(l => { const a = svg('path', { class: 'area', fill: l.color }), p = svg('path', { class: 'line', stroke: l.color }); s.append(a, p); return { a, p, l }; });
+  host.append(s);
+  L(() => parts.forEach(({ a, p, l }) => {
+    const d = l.data(), n = d.length, m = Math.max(1e-9, l.max ? l.max() : 1), base = l.base ?? 98, dir = l.dir ?? -1, span = l.span ?? 94;
+    if (n < 2) return;
+    let path = '';
+    d.forEach((v, i) => path += (i ? 'L' : 'M') + (i / (n - 1) * 100).toFixed(2) + ' ' + (base + dir * clamp(v / m, 0, 1) * span).toFixed(2));
+    p.setAttribute('d', path); a.setAttribute('d', path + `L100 ${base}L0 ${base}Z`);
+  }));
+  if (o.tip) {
+    const xh = el('<div class="xh"></div>'); host.append(xh);
+    host.addEventListener('mousemove', e => { const r = host.getBoundingClientRect(), n = lines[0].data().length, i = clamp(Math.round((e.clientX - r.left) / r.width * (n - 1)), 0, n - 1); xh.style.display = 'block'; xh.style.left = (i / (n - 1) * r.width) + 'px'; const ago = n - 1 - i; showTip((ago ? ago + ' 秒前' : '现在') + ' · ' + o.tip(i), e.clientX, e.clientY); });
+    host.addEventListener('mouseleave', () => { xh.style.display = 'none'; hideTip(); });
+  }
+}
+const sparkBox = (lines, o) => { const b = el('<div class="sparkbox"></div>'); spark(b, lines, o); return b; };
+function meter(color, parts, cls = '') { // parts: [() => share]，后面的画得更淡（缓存）
+  const m = el(`<div class="meter ${cls}" style="--c:${color}"></div>`);
+  parts.map((f, i) => { const b = el(`<i class="${i ? 'soft' : ''}"></i>`); m.prepend(b); return [b, f]; }).forEach(([b, f]) => L(() => b.style.width = clamp(f(), 0, 1) * 100 + '%'));
+  return m;
+}
+// 带刻度的图：右侧留一条刻度栏（o.gutter），曲线不会压到刻度文字
+const chart = (lines, grid, o = {}) => { const c = el('<div class="chart"></div>'); (grid || []).forEach(g => c.append(el(`<div class="g" style="top:${g.at}%"><span${g.id ? ` data-g="${g.id}"` : ''}>${g.label || ''}</span></div>`))); const plot = el(`<div class="plot" style="right:${o.gutter ?? 36}px"></div>`); c.append(plot); spark(plot, lines, o); return c; };
+const netMax = () => Math.max(64e3, ...S.net.dh, ...S.net.uh);
+
+// ---------- 卡片 ----------
+const VIZ = {
+  cpu: (v, big) => { v.append(sparkBox([{ data: () => S.cpu.hist, color: 'var(--cpu)' }])); if (big) { const st = el('<div class="strip"></div>'); S.cpu.cores.forEach((k, i) => { const c = el(`<i class="${k.g ? 'e' : ''} ${i && k.g !== S.cpu.cores[i - 1].g ? 'gap' : ''}"></i>`); st.append(c); L(() => c.style.opacity = .15 + k.v * .85); }); v.append(st); } },
+  gpu: v => v.append(sparkBox([{ data: () => S.gpu.hist, color: 'var(--gpu)' }])),
+  mem: (v, big, cls) => {
+    if (cls === 'xl') { const kv = el('<div class="tkv"><span>已用</span><b></b><span>缓存</span><b></b><span>可用</span><b></b><span>已提交</span><b></b></div>'); L(() => { const m = S.mem, b = kv.querySelectorAll('b'); b[0].textContent = m.used.toFixed(1) + ' GB'; b[1].textContent = m.cached.toFixed(1) + ' GB'; b[2].textContent = Math.max(0, m.total - m.used - m.cached).toFixed(1) + ' GB'; b[3].textContent = m.commit.toFixed(1) + ' / ' + m.limit + ' GB'; }); v.append(kv); }
+    v.append(meter('var(--mem)', [() => S.mem.used / S.mem.total, () => (S.mem.used + S.mem.cached) / S.mem.total]));
+  },
+  net: v => v.append(sparkBox([{ data: () => S.net.dh, color: 'var(--down)', max: netMax }, { data: () => S.net.uh, color: 'var(--up)', max: netMax }])),
+  disk: (v, big, cls) => { if (!big) return v.append(meter('var(--disk)', [() => diskUsed() / diskAll()]));
+    if (cls === 'xl') { v.style.gap = '7px'; S.disk.forEach(d => { const r = el(`<div class="tvol"><span>${d.l}</span><span></span><b>${gb(d.used)} / ${gb(d.total)}</b></div>`); r.children[1].replaceWith(meter('var(--disk)', [() => d.used / d.total])); v.append(r); }); return; } const row = el('<div class="vols"></div>'); S.disk.forEach(d => { const s = el(`<span>${d.l[0]}</span>`); s.append(meter('var(--disk)', [() => d.used / d.total])); row.append(s); }); v.append(row); },
+  power: v => v.append(sparkBox([{ data: () => S.power.hist, color: 'var(--power)', max: () => Math.max(...S.power.hist) * 1.15 }])),
+  fps: v => v.append(sparkBox([{ data: () => S.fps.hist, color: 'var(--fps)', max: () => S.fps.hz }]))
+};
+function tile(k, cls) {
+  const [name, color] = META[k], big = cls === 'xl' || cls === 'lg';
+  const t = el(`<button class="tile ${cls}" data-k="${k}" data-tip="点击查看${name}详情"></button>`);
+  const label = `<span class="t-label"><span class="dot" hidden></span>${name}<span class="go">›</span></span>`;
+  t.innerHTML = big
+    ? `<div class="t-head">${label}<span class="t-aux"></span></div><div class="t-val"></div>${cls === 'xl' ? '<div class="t-sub"></div>' : ''}<div class="t-viz"></div>`
+    : `<div class="t-row">${label}<div class="t-val"></div></div><div class="t-viz"></div>`;
+  const val = t.querySelector('.t-val'), aux = t.querySelector('.t-aux'), sub = t.querySelector('.t-sub'), dot = t.querySelector('.dot');
+  L(() => { const d = V[k](); val.innerHTML = (d.pre || '') + `<b>${d.n}</b><i>${d.u}</i>`; val.className = 't-val ' + d.lv; if (aux) aux.innerHTML = d.aux; if (sub) sub.textContent = d.sub; dot.hidden = !d.lv; dot.style.background = lvColor(d.lv); });
+  const viz = t.querySelector('.t-viz');
+  if (cls === 'sm') { if (k === 'mem' || k === 'disk') VIZ[k](viz, false); else if (k === 'cpu' || k === 'gpu') viz.append(meter(color, [() => S[k].v], 'thin')); else VIZ[k](viz, false); }
+  else VIZ[k](viz, big, cls);
+  t.onclick = () => select(k);
+  return t;
+}
+
+// ---------- 详情 ----------
+function head(k, fig, meta) {
+  const h = el(`<div class="d-head"><span class="d-title">${META[k][0]}</span><span class="d-fig"></span><span class="d-meta"></span><button class="d-close" data-tip="回到总览（Esc）" aria-label="回到总览">×</button></div>`);
+  L(() => { const d = V[k](); h.children[1].innerHTML = fig(d); h.children[1].className = 'd-fig ' + d.lv; h.children[2].textContent = meta(d); });
+  h.querySelector('.d-close').onclick = () => select(null);
+  return h;
+}
+const D = {
+  cpu: d => {
+    d.append(head('cpu', v => `<b>${v.n}</b><i>%</i>`, v => `${S.cpu.ghz.toFixed(2)} GHz · ${v.aux} · 过去 60 秒`));
+    d.append(chart([{ data: () => S.cpu.hist, color: 'var(--cpu)' }], [{ at: 4, label: '100%' }, { at: 51, label: '50%' }], { tip: i => 'CPU ' + pct(S.cpu.hist[i]) + '%' }));
+    const cap = el('<div class="cap d-extra"><span>各核心</span><span class="key" style="--c:var(--cpu)">性能核 12</span><span class="key" style="--c:var(--eff)">能效核 8</span></div>'); d.append(cap);
+    const cores = el('<div class="cores d-extra"></div>');
+    S.cpu.cores.forEach((k, i) => { const c = el(`<div class="core ${k.g ? 'e' : ''} ${i && k.g !== S.cpu.cores[i - 1].g ? 'gap' : ''}"><i></i></div>`); cores.append(c); L(() => { c.firstChild.style.height = k.v * 100 + '%'; c.dataset.tip = `${k.g ? '能效核' : '性能核'} ${k.g ? i - 11 : (i >> 1) + 1}${k.g ? '' : ' · 线程 ' + (i % 2 + 1)} · ${pct(k.v)}% · ${(1.2 + k.v * 3.6).toFixed(2)} GHz`; }); });
+    d.append(cores);
+  },
+  gpu: d => {
+    const h = head('gpu', v => `<b>${v.n}</b><i>%</i>`, v => v.aux + ' · 过去 60 秒');
+    const pick = el('<span class="pick" data-tip="选择显示哪块显卡"><button class="on">独显 RTX 4060</button><button>核显</button></span>');
+    pick.onclick = e => { if (e.target.tagName === 'BUTTON') [...pick.children].forEach(b => b.classList.toggle('on', b === e.target)); };
+    h.insertBefore(pick, h.querySelector('.d-close')); h.querySelector('.d-close').style.marginLeft = '0'; d.append(h);
+    d.append(chart([{ data: () => S.gpu.hist, color: 'var(--gpu)' }], [{ at: 4, label: '100%' }, { at: 51, label: '50%' }], { tip: i => 'GPU ' + pct(S.gpu.hist[i]) + '%' }));
+    const vr = el('<div class="eng" style="grid-template-columns:52px 1fr 86px"><span>显存</span><span></span><b></b></div>'); vr.children[1].replaceWith(meter('var(--gpu)', [() => S.gpu.vram / S.gpu.vramTotal])); vr.querySelector('.meter').style.height = '6px';
+    L(() => vr.lastChild.textContent = S.gpu.vram.toFixed(1) + ' / ' + S.gpu.vramTotal + ' GB'); d.append(vr);
+    const g = el('<div class="engines d-extra"></div>');
+    S.gpu.eng.forEach(e => { const r = el(`<div class="eng"><span>${e[0]}</span><span></span><b></b></div>`); r.children[1].replaceWith(meter('var(--gpu)', [() => e[1]])); L(() => r.lastChild.textContent = pct(e[1]) + '%'); g.append(r); });
+    d.append(g);
+  },
+  mem: d => {
+    d.append(head('mem', v => `<b>${v.n}</b><i>${v.u}</i>`, v => '已用 ' + v.aux));
+    const bar = el('<div class="segbar"><div style="background:var(--mem);color:#04211c"></div><div style="background:var(--mem);opacity:.42;color:#04211c"></div><div style="background:var(--track);color:var(--ink2)"></div></div>');
+    L(() => { const m = S.mem, free = Math.max(0, m.total - m.used - m.cached); [[m.used, '已用 '], [m.cached, '缓存 '], [free, '可用 ']].forEach(([v, n], i) => { const s = bar.children[i]; s.style.flex = Math.max(v, .01) + ' 0 0'; s.textContent = v / m.total > .13 ? n + v.toFixed(1) + ' GB' : ''; s.dataset.tip = n + v.toFixed(1) + ' GB · ' + pct(v / m.total) + '%'; }); });
+    d.append(bar);
+    d.append(el('<div class="cap"><span class="key" style="--c:var(--mem)">已用</span><span class="key" style="--c:var(--mem);opacity:.6">缓存（应用需要时会让出）</span><span class="key" style="--c:var(--track)">可用</span></div>'));
+    const c = el('<div class="eng d-extra" style="grid-template-columns:52px 1fr 100px;margin-top:auto" data-tip="已提交：系统答应给各程序的内存，上限是物理内存加页面文件"><span>已提交</span><span></span><b></b></div>'); c.children[1].replaceWith(meter('var(--ink2)', [() => S.mem.commit / S.mem.limit])); c.querySelector('.meter').style.height = '6px';
+    L(() => c.lastChild.textContent = S.mem.commit.toFixed(1) + ' / ' + S.mem.limit + ' GB'); d.append(c);
+    d.append(el('<div class="cap d-extra" style="margin-bottom:auto">右侧列表已按内存排序</div>'));
+  },
+  net: d => {
+    d.append(head('net', v => `<span style="color:var(--down);font-size:13px">↓</span> <b>${v.n}</b><i>${v.u}</i>`, v => '上传 ' + rate(S.net.up).n + ' ' + rate(S.net.up).u));
+    const c = chart([{ data: () => S.net.dh, color: 'var(--down)', max: netMax, base: 50, dir: -1, span: 46 }, { data: () => S.net.uh, color: 'var(--up)', max: netMax, base: 50, dir: 1, span: 46 }],
+      [{ at: 4, id: 'top' }, { at: 50, label: '0' }, { at: 96, id: 'bot' }], { gutter: 62, tip: i => '↓ ' + rate(S.net.dh[i]).n + ' ' + rate(S.net.dh[i]).u + ' · ↑ ' + rate(S.net.uh[i]).n + ' ' + rate(S.net.uh[i]).u });
+    L(() => { const m = rate(netMax()); c.querySelector('[data-g=top]').textContent = '↓ ' + m.n + ' ' + m.u; c.querySelector('[data-g=bot]').textContent = '↑ ' + m.n + ' ' + m.u; });
+    d.append(c);
+    const cap = el('<div class="cap"><span class="key ln" style="--c:var(--down)">下载</span><span class="key ln" style="--c:var(--up)">上传</span><span style="margin-left:auto"></span></div>');
+    L(() => cap.lastChild.textContent = '当天 ↓ ' + total(S.net.td) + ' · ↑ ' + total(S.net.tu)); d.append(cap);
+  },
+  disk: d => {
+    d.append(head('disk', v => `<b>${v.n}</b><i>${v.u}</i>`, v => v.sub + ' · 只列内置硬盘'));
+    const rows = el('<div class="rows"></div>');
+    S.disk.forEach(k => { const r = el(`<div class="vrow"><span>${k.l}<em>${k.name}</em></span><span></span><span class="r"><b>${gb(k.used)}</b> / ${gb(k.total)}</span><span class="r">${k.temp ? k.temp + ' °C' : '—'}</span></div>`); r.children[1].replaceWith(meter('var(--disk)', [() => k.used / k.total])); rows.append(r); });
+    d.append(rows);
+  },
+  power: d => {
+    d.append(head('power', v => `<b>${v.n}</b><i>W</i>`, () => '整机 · 估算（CPU + 显卡 + 其他）'));
+    const top = () => Math.max(...S.power.hist) * 1.15;
+    const c = chart([{ data: () => S.power.hist, color: 'var(--power)', max: top }], [{ at: 4, id: 'top' }, { at: 50, id: 'avg' }], { gutter: 62, tip: i => Math.round(S.power.hist[i]) + ' W' });
+    L(() => { c.querySelector('[data-g=top]').textContent = Math.round(top()) + ' W'; const a = mean(S.power.hist), g = c.querySelector('[data-g=avg]'); g.textContent = '均值 ' + Math.round(a) + ' W'; g.parentNode.style.top = (98 - a / top() * 94) + '%'; });
+    d.append(c);
+    const bar = el('<div class="segbar d-extra" style="height:8px"><div style="background:var(--cpu);padding:0"></div><div style="background:var(--gpu);padding:0"></div><div style="background:var(--ink3);padding:0"></div></div>'); d.append(bar);
+    const cap = el('<div class="cap d-extra"><span class="key" style="--c:var(--cpu)"></span><span class="key" style="--c:var(--gpu)"></span><span class="key" style="--c:var(--ink3)"></span></div>'); d.append(cap);
+    L(() => { const p = S.power, o = Math.max(0, p.w - p.cpu - p.gpu); [[p.cpu, 'CPU'], [p.gpu, '显卡'], [o, '其他']].forEach(([v, n], i) => { bar.children[i].style.flex = Math.max(v, .1) + ' 0 0'; cap.children[i].textContent = n + ' ' + Math.round(v) + ' W'; }); });
+    d.append(el(`<div class="kv">电池 <b>${S.power.batt}%</b><span>充电中，<b>${S.power.eta}</b> 后充满</span><span>健康度 <b>${S.power.health}%</b></span><span>电源模式 <b>平衡</b></span></div>`));
+  },
+  fps: d => {
+    d.append(head('fps', v => `<b>${v.n}</b><i>FPS</i>`, () => S.fps.app + ' · 显示器 ' + S.fps.hz + ' Hz'));
+    d.append(chart([{ data: () => S.fps.hist, color: 'var(--fps)', max: () => S.fps.hz }], [{ at: 4, label: S.fps.hz + ' Hz' }, { at: 51, label: Math.round(S.fps.hz / 2) + '' }], { gutter: 44, tip: i => Math.round(S.fps.hist[i]) + ' FPS' }));
+    d.append(el('<div class="cap">曲线顶端是显示器刷新率；前台程序不在绘制时显示最近一个在绘制的程序。</div>'));
+  }
+};
+
+// ---------- 进程列表 ----------
+let sort = 'cpu', picked = null, confirmEnd = false;
+function list(width, height, rowH) {
+  const l = el(`<div class="list" style="width:${width}px;height:${height}px"><div class="l-head"><span class="name">应用</span><button class="num" data-s="cpu" data-tip="按 CPU 排序"></button><button class="num" data-s="mem" data-tip="按内存排序"></button></div><div class="l-rows"></div><div class="l-foot" hidden><span></span><button data-a="open">打开</button><button class="danger" data-a="end">结束进程</button></div></div>`);
+  const rows = l.querySelector('.l-rows'), foot = l.querySelector('.l-foot');
+  l.querySelector('.l-head').onclick = e => { const s = e.target.dataset.s; if (s) { sort = s; tick(false); } };
+  rows.onclick = e => { const r = e.target.closest('.l-row'); if (r) { picked = picked === r.dataset.n ? null : r.dataset.n; confirmEnd = false; tick(false); } };
+  foot.onclick = e => { const a = e.target.dataset.a; if (a === 'end') { if (!confirmEnd) confirmEnd = true; else { picked = null; confirmEnd = false; } tick(false); } else if (a === 'open') { picked = null; tick(false); } };
+  L(() => {
+    l.querySelectorAll('.l-head button').forEach(b => { const on = b.dataset.s === sort; b.classList.toggle('on', on); b.textContent = (b.dataset.s === 'cpu' ? 'CPU' : '内存') + (on ? ' ▾' : ''); });
+    const p = S.procs.find(q => q.n === picked); foot.hidden = !p;
+    if (p) { foot.firstChild.textContent = p.n + ' · ' + p.k + ' 个进程'; foot.lastChild.textContent = confirmEnd ? '确认结束' : '结束进程'; }
+    const count = Math.max(0, Math.floor((height - 24 - (p ? 30 : 0)) / rowH));
+    rows.innerHTML = [...S.procs].sort((a, b) => b[sort] - a[sort]).slice(0, count).map(q =>
+      `<button class="l-row ${q.n === picked ? 'sel' : ''}" data-n="${q.n}" style="height:${rowH}px"><span class="ic" style="background:${q.c}">${q.n[0]}</span><span class="nm">${q.n}</span><span class="v ${sort === 'cpu' ? 'on' : ''}">${q.cpu.toFixed(1)}%</span><span class="v ${sort === 'mem' ? 'on' : ''}">${memText(q.mem)}</span></button>`).join('');
+  });
+  return l;
+}
+
+// ---------- 排版：整页只有这一个函数（WPF 里对应一次 Arrange） ----------
+const on = { cpu: 1, gpu: 1, mem: 1, net: 1, disk: 1, power: 1, fps: 0, list: 1 };
+let size = { w: 760, h: 240 }, sel = null;
+const panel = document.getElementById('panel'), page = document.getElementById('page');
+function build() {
+  live = []; page.innerHTML = ''; hideTip();
+  panel.style.width = size.w + 'px'; panel.style.height = size.h + 'px';
+  const W = size.w - 40, H = size.h - 34 - (size.h < 170 ? 10 : 16), rowH = H < 130 ? 19 : 22;
+  page.style.height = H + 'px';
+  const items = ORDER.filter(k => on[k]);
+  if (!items.includes(sel)) sel = null;
+  const side = on.list && W >= 560 && H >= 24 + 2 * rowH, below = on.list && !side && H >= 250;
+  const listW = side ? clamp(Math.round(W * .38), 220, 420) : W;
+  const leftH = below ? Math.min(138, Math.round(H * .42)) : H;
+  page.className = 'page' + (below ? ' stack' : '');
+  if (items.length) {
+    const left = el(`<div class="left" style="${below ? 'flex:none;height:' + leftH + 'px' : ''}"></div>`);
+    const lone = items.length === 1, shown = lone ? items[0] : sel;
+    if (shown) {
+      if (!lone) { const rail = el('<div class="rail"></div>'); items.forEach(k => { const b = el(`<button class="${k === shown ? 'sel' : ''}" style="--c:${META[k][1]}"><span>${META[k][0]}</span><b></b></button>`); L(() => { const d = V[k](); b.lastChild.textContent = d.short; b.lastChild.style.color = lvColor(d.lv); }); b.onclick = () => select(k); rail.append(b); }); left.append(rail); }
+      const d = el(`<div class="detail ${leftH < 150 ? 'short' : ''}"></div>`); D[shown](d); if (lone) d.querySelector('.d-close').remove(); left.append(d);
+    } else {
+      const rows = items.length <= 3 || (leftH - 8) / 2 < 44 ? 1 : 2, cols = Math.ceil(items.length / rows), th = (leftH - 8 * (rows - 1)) / rows;
+      const cls = th >= 120 ? 'xl' : th >= 76 ? 'lg' : th >= 56 ? 'md' : 'sm';
+      const g = el(`<div class="grid" style="grid-template-columns:repeat(${cols},minmax(0,1fr));grid-template-rows:repeat(${rows},minmax(0,1fr))"></div>`);
+      items.forEach(k => g.append(tile(k, cls)));
+      // 最后一行没排满时，最后一块占掉剩下的格子，不留空洞
+      if (rows * cols > items.length) g.lastChild.style.gridColumn = 'span ' + (rows * cols - items.length + 1);
+      left.append(g);
+    }
+    page.append(left);
+  }
+  if (side || below || (on.list && !items.length)) page.append(list(items.length ? listW : W, below ? H - leftH - 10 : H, rowH));
+  if (!items.length && !on.list) page.append(el('<div style="margin:auto;text-align:center;color:var(--ink3);font-size:12px">还没有选择要显示的监控项<br><span style="font-size:11px">在设置中选择展开时显示的项目</span></div>'));
+}
+function select(k) { sel = sel === k ? null : k; if (sel === 'cpu' || sel === 'mem') sort = sel; build(); }
+function tick(advance = true) { if (advance) step(); live.forEach(f => f()); }
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && sel) select(null); });
+
+// ---------- 上方的演示开关 ----------
+const itemsBox = document.getElementById('items');
+[...ORDER, 'list'].forEach(k => { const b = el(`<button class="chip ${on[k] ? 'on' : ''}" style="margin-right:6px">${META[k][0]}</button>`); b.onclick = () => { on[k] = on[k] ? 0 : 1; b.classList.toggle('on', !!on[k]); build(); }; itemsBox.append(b); });
+const setOn = (box, target) => [...box.children].forEach(b => b.classList.toggle('on', b === target));
+document.getElementById('sizes').onclick = e => { if (e.target.dataset.w) { size = { w: +e.target.dataset.w, h: +e.target.dataset.h }; setOn(e.currentTarget, e.target); build(); } };
+document.getElementById('themes').onclick = e => { if (e.target.dataset.t) { panel.classList.toggle('light', e.target.dataset.t === 'light'); setOn(e.currentTarget, e.target); } };
+document.getElementById('stress').onclick = e => { stress = !stress; e.currentTarget.classList.toggle('on', stress); };
+// 截图用：#w=1100&h=400&sel=cpu&theme=light&stress=1&fps=1&pick=1
+const q = new URLSearchParams(location.hash.slice(1));
+if (q.get('w')) { size = { w: +q.get('w'), h: +q.get('h') }; [...document.getElementById('sizes').children].forEach(b => b.classList.toggle('on', +b.dataset.w === size.w && +b.dataset.h === size.h)); }
+if (q.get('theme') === 'light') panel.classList.add('light');
+if (q.get('fps')) on.fps = 1;
+if (q.get('stress')) { stress = true; for (let i = 0; i < 25; i++) step(); }
+if (q.get('pick')) picked = 'Google Chrome';
+if (q.get('sel')) { sel = q.get('sel'); if (sel === 'cpu' || sel === 'mem') sort = sel; }
+build();
+setInterval(tick, 1000);
+</script>
+</body>
+</html>

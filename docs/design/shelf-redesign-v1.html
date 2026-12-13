@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BrimDeck 中转站 · 重新设计 v1</title>
+<style>
+  /* 只用 WPF 能直接画出来的东西：纯色、圆角矩形、1px 线、路径、透明度与位移动画。
+     没有 backdrop-filter、阴影、滤镜、混合模式、位图（“现在的页面”那张截图除外）。 */
+  :root {
+    --surface:#000000; --tile:#141416; --tile-h:#1c1c1f; --tile-s:#232327; --track:#2b2b30; --line:#26262b;
+    --ink1:#f5f5f7; --ink2:#b9b9c0; --ink3:#7f7f88; --focus:#8ab4ff;
+    --acc:#0A84FF; --sel:#10294a; --flash:#0d2f57; --danger:#F2777F; --ok:#3ecf8e; --warn:#E5C890;
+  }
+  .light {
+    --surface:#f4f4f6; --tile:#e8e8ec; --tile-h:#dfdfe5; --tile-s:#d5d5dd; --track:#cfcfd8; --line:#d6d6dd;
+    --ink1:#111113; --ink2:#46464d; --ink3:#70707a; --focus:#1F5FE0;
+    --acc:#1F5FE0; --sel:#cfdcf7; --flash:#bcd0f5; --danger:#D23F31; --ok:#0B8F5E; --warn:#B26A00;
+  }
+  * { box-sizing:border-box; }
+  html,body { margin:0; background:#101114; color:#e8e8ec; font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif; -webkit-font-smoothing:antialiased; }
+  .doc { max-width:1240px; margin:0 auto; padding:28px 20px 80px; }
+  h1 { font-size:22px; margin:0 0 6px; font-weight:600; }
+  h2 { font-size:16px; margin:36px 0 12px; font-weight:600; }
+  p.lead { margin:0 0 18px; color:#a4a4ad; font-size:13.5px; line-height:1.7; max-width:940px; }
+
+  .controls { display:flex; flex-wrap:wrap; gap:8px 18px; align-items:center; margin-bottom:12px; font-size:12.5px; color:#a4a4ad; }
+  .seg { display:inline-flex; background:#1b1c20; border-radius:8px; padding:2px; }
+  .seg button, .chip { all:unset; cursor:pointer; padding:5px 10px; border-radius:6px; font-size:12.5px; color:#b9b9c0; }
+  .seg button.on { background:#33353c; color:#fff; }
+  .chip { background:#1b1c20; border:1px solid #2a2b31; }
+  .chip.on { background:#2d3a55; border-color:#45618f; color:#fff; }
+  .seg button:focus-visible, .chip:focus-visible { outline:2px solid #8ab4ff; }
+
+  .stage { overflow-x:auto; border-radius:14px; background:linear-gradient(120deg,#b9c4d6 0%,#c9c2dc 50%,#e6d9cc 100%); padding:0 0 46px; min-height:470px; }
+  .wrap { margin:0 auto; position:relative; transition:width .3s; }
+  .panel { background:var(--surface); border-radius:0 0 26px 26px; position:relative; color:var(--ink1); transition:height .3s; overflow:hidden; }
+  .topbar { height:34px; display:flex; align-items:center; padding:6px 20px 0; position:relative; gap:8px; }
+  .tabs { display:flex; gap:2px; background:var(--tile); border-radius:9px; padding:2px; opacity:.55; }
+  .tabs span { width:27px; height:22px; border-radius:7px; display:grid; place-items:center; color:var(--ink2); }
+  .tabs span.on { background:var(--tile-s); color:var(--ink1); }
+  .clock { position:absolute; left:0; right:0; text-align:center; font-size:12px; color:var(--ink3); pointer-events:none; opacity:.55; }
+  .gear { color:var(--ink2); opacity:.55; display:grid; }
+  .search { margin-left:auto; height:22px; border-radius:11px; background:var(--tile); display:flex; align-items:center; gap:5px; padding:0 8px; color:var(--ink3); position:relative; z-index:1; }
+  .search input { all:unset; flex:1; min-width:0; font-size:11.5px; color:var(--ink1); }
+  .search input::placeholder { color:var(--ink3); }
+  .search:focus-within { background:var(--tile-s); }
+  .search button { all:unset; cursor:pointer; font-size:12px; line-height:1; }
+
+  .page { position:absolute; left:14px; right:14px; top:36px; bottom:10px; display:flex; gap:8px; }
+  .col { min-width:0; min-height:0; display:flex; flex-direction:column; }
+  .clipcol { flex:1; padding:0 6px; }
+  .tray { flex:none; background:var(--tile); border-radius:14px; padding:0 8px 6px; transition:width .28s cubic-bezier(.22,1,.36,1); overflow:hidden; }
+  .tray.over, .rail.over { outline:1.5px dashed var(--acc); outline-offset:-2px; }
+
+  /* 表头：类型（自动）| 分类（自己建的）| 操作 */
+  .head { flex:none; display:flex; align-items:center; gap:2px; white-space:nowrap; min-width:0; }
+  .head .sp { flex:1; }
+  .head .bar { width:1px; height:12px; background:var(--line); margin:0 5px; flex:none; }
+  .tab { all:unset; cursor:pointer; padding:0 6px; height:20px; line-height:20px; border-radius:6px; color:var(--ink3); display:inline-flex; align-items:center; gap:4px; position:relative; flex:none; }
+  .tab:hover { color:var(--ink2); background:var(--tile); }
+  .tab.on { color:var(--ink1); font-weight:600; }
+  .tab.on::after { content:''; position:absolute; left:6px; right:6px; bottom:-1px; height:2px; border-radius:1px; background:var(--acc); }
+  .tab.over { background:var(--sel); color:var(--ink1); }
+  .tab i { width:6px; height:6px; border-radius:50%; flex:none; }
+  .tab em { font-style:normal; font-weight:400; color:var(--ink3); font-size:.88em; }
+  .ib { all:unset; cursor:pointer; width:22px; height:20px; border-radius:6px; display:grid; place-items:center; color:var(--ink3); flex:none; }
+  .ib:hover { background:var(--tile-s); color:var(--ink1); }
+  .ib.on { color:var(--warn); }
+  .newcat { all:unset; width:70px; height:18px; border-radius:6px; background:var(--tile-s); padding:0 6px; font-size:11px; color:var(--ink1); }
+  .title { font-weight:600; color:var(--ink1); padding:0 2px; }
+  .sub { color:var(--ink3); font-size:.9em; margin-left:6px; overflow:hidden; text-overflow:ellipsis; }
+
+  .list { flex:1; min-height:0; overflow-y:auto; scrollbar-width:none; display:flex; flex-direction:column; }
+  .list::-webkit-scrollbar { display:none; }
+  .row { flex:none; display:flex; align-items:center; gap:7px; padding:0 8px; border-radius:6px; cursor:pointer; min-width:0; position:relative; user-select:none; }
+  .row:hover { background:var(--tile-h); }
+  .tray .row:hover { background:var(--tile-s); }
+  .row.sel { background:var(--sel); }
+  .row.flash { background:var(--flash); }
+  .row .k { width:14px; height:14px; flex:none; display:grid; place-items:center; color:var(--ink3); font-size:10px; font-variant-numeric:tabular-nums; }
+  .row .k.num { background:var(--tile-s); border-radius:4px; color:var(--ink1); font-weight:600; }
+  .row .body { flex:1; min-width:0; }
+  .row .l1 { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--ink1); }
+  .row .l2 { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--ink3); font-size:.86em; line-height:1.35; }
+  .row .l1 s { text-decoration:none; color:var(--ink3); }
+  .row .mono { font-family:"Cascadia Mono","Cascadia Code",Consolas,monospace; font-size:.94em; }
+  .row .more { color:var(--ink3); font-size:.86em; margin-left:6px; }
+  .sw { display:inline-block; width:11px; height:11px; border-radius:3px; vertical-align:-1px; margin-right:6px; }
+  .thumb { display:inline-block; width:22px; height:14px; border-radius:3px; vertical-align:-2px; margin-right:6px; background:var(--track); position:relative; overflow:hidden; }
+  .thumb::after { content:''; position:absolute; left:3px; right:3px; bottom:0; height:6px; background:var(--ink3); border-radius:3px 3px 0 0; opacity:.7; }
+  .marks { display:flex; gap:3px; flex:none; align-items:center; }
+  .marks i { width:5px; height:5px; border-radius:50%; }
+  .marks .star { color:var(--warn); font-size:10px; line-height:1; font-style:normal; width:auto; height:auto; }
+  .aux { flex:none; color:var(--ink3); font-size:.86em; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .aux.bad { color:var(--warn); } .aux.new { color:var(--ok); }
+  .acts { display:none; flex:none; gap:2px; align-items:center; }
+  .row:hover .acts { display:flex; } .row:hover .aux, .row.flash .acts { display:none; } .row.flash .aux { display:block; color:var(--ink1); }
+  .act { all:unset; cursor:pointer; height:18px; padding:0 6px; border-radius:9px; background:var(--track); color:var(--ink1); font-size:10.5px; line-height:18px; white-space:nowrap; }
+  .act:hover { background:var(--acc); color:#fff; }
+  .act.x:hover { background:var(--danger); }
+  .fic { width:16px; height:18px; flex:none; border-radius:3px; background:var(--c); position:relative; }
+  .fic::after { content:''; position:absolute; right:0; top:0; width:5px; height:5px; background:var(--tile); border-radius:0 0 0 3px; }
+  .fic.dir { height:13px; border-radius:2px 3px 3px 3px; } .fic.dir::after { right:auto; left:0; top:-3px; width:7px; height:3px; background:var(--c); border-radius:2px 2px 0 0; }
+  .empty { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; color:var(--ink3); text-align:center; font-size:.92em; padding:0 6px; }
+  .empty b { color:var(--ink2); font-weight:600; }
+  .banner { flex:none; display:flex; align-items:center; gap:6px; height:22px; padding:0 8px; border-radius:6px; background:var(--tile); color:var(--warn); font-size:11px; margin-bottom:2px; }
+  .banner button { all:unset; cursor:pointer; margin-left:auto; color:var(--ink1); }
+
+  /* 底部操作条：选中多条、或正在“依次粘贴” */
+  .bar2 { flex:none; height:28px; margin-top:3px; border-radius:14px; background:var(--tile-s); display:flex; align-items:center; gap:4px; padding:0 4px 0 12px; font-size:11.5px; color:var(--ink2); white-space:nowrap; min-width:0; }
+  .bar2 span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+  .bar2 b { color:var(--ink1); font-weight:600; }
+  .pill { all:unset; cursor:pointer; height:22px; padding:0 9px; border-radius:11px; font-size:11px; line-height:22px; color:var(--ink1); flex:none; }
+  .pill:hover { background:var(--track); }
+  .pill.pri { background:var(--ink1); color:var(--surface); font-weight:600; }
+  .pill.red { color:var(--danger); }
+
+  /* 设备：页面上直接看得到，可以把东西拖上去 */
+  .devs { flex:none; display:flex; gap:4px; margin-top:4px; min-width:0; }
+  .dev { all:unset; box-sizing:border-box; cursor:pointer; flex:1 1 0; min-width:26px; height:26px; border-radius:13px; background:var(--tile-s); display:flex; align-items:center; justify-content:center; gap:5px; padding:0 8px; color:var(--ink2); font-size:11px; position:relative; overflow:hidden; white-space:nowrap; }
+  .dev:hover { color:var(--ink1); background:var(--track); }
+  .dev.over, .dev.ready:hover { background:var(--acc); color:#fff; }
+  .dev span { overflow:hidden; text-overflow:ellipsis; min-width:0; position:relative; }
+  .dev svg { flex:none; position:relative; }
+  .dev .fill { position:absolute; left:0; top:0; bottom:0; background:var(--acc); opacity:.45; transition:width .2s linear; }
+  .dev.done { color:var(--ok); } .dev.fail { color:var(--danger); }
+  .dev.wait svg { animation:pulse 1s ease-in-out infinite; }
+  .devs .hint { flex:1; height:26px; line-height:26px; text-align:center; color:var(--ink3); font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  @keyframes pulse { 50% { opacity:.3; } }
+  .ls { all:unset; cursor:pointer; height:20px; padding:0 7px; border-radius:10px; display:inline-flex; align-items:center; gap:5px; font-size:10.5px; color:var(--ink2); background:var(--tile-s); flex:none; }
+  .ls:hover { color:var(--ink1); }
+  .ls i { width:6px; height:6px; border-radius:50%; background:var(--ink3); }
+  .ls.on i { background:var(--ok); }
+
+  /* 文件栏空着、LocalSend 也没开：收成一条窄边，地方还给剪贴板 */
+  .rail { flex:none; width:38px; background:var(--tile); border-radius:14px; display:flex; flex-direction:column; align-items:center; gap:6px; padding:8px 0 6px; color:var(--ink3); cursor:pointer; }
+  .rail:hover { color:var(--ink2); background:var(--tile-h); }
+  .rail .v { flex:1; min-height:0; overflow:hidden; font-size:10.5px; line-height:13px; width:11px; word-break:break-all; text-align:center; }
+
+  /* 展开时有人发东西过来：沿用现有的圆点，停在面板旁边 */
+  .orb { position:absolute; left:calc(100% + 8px); top:4px; width:30px; height:30px; border-radius:50%; background:#000; cursor:pointer; display:grid; place-items:center; }
+  .orb svg { animation:spin 1.6s linear infinite; } .orb.run svg { animation-duration:.6s; } .orb.done svg { animation:none; }
+  .orbtip { position:absolute; left:calc(100% + 44px); top:9px; font-size:11.5px; color:#23242a; white-space:nowrap; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+
+  .foot { position:absolute; left:20px; right:20px; bottom:6px; font-size:10.5px; color:var(--ink3); text-align:center; pointer-events:none; }
+
+  .note { font-size:12px; color:#8a8a93; margin:10px 2px 0; line-height:1.7; }
+  .cols { display:grid; grid-template-columns:1fr 1fr; gap:22px; }
+  @media (max-width:900px){ .cols { grid-template-columns:1fr; } }
+  .card { background:#17181c; border:1px solid #24252b; border-radius:12px; padding:14px 16px; }
+  .card h3 { margin:0 0 8px; font-size:13.5px; font-weight:600; }
+  ol, ul { margin:0; padding-left:20px; font-size:13px; line-height:1.75; color:#c4c4cc; }
+  li b { color:#fff; font-weight:600; }
+  code { font-family:"Cascadia Code",Consolas,monospace; font-size:12px; background:#22232a; padding:1px 5px; border-radius:4px; color:#cfd6e6; }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  th, td { text-align:left; padding:7px 10px; border-bottom:1px solid #24252b; vertical-align:top; color:#c4c4cc; line-height:1.6; }
+  th { color:#8a8a93; font-weight:600; font-size:12px; }
+  img.now { width:100%; max-width:880px; border-radius:10px; display:block; }
+</style>
+</head>
+<body>
+<div class="doc">
+  <h1>中转站 · 重新设计 v1</h1>
+  <p class="lead">可以点的原型，数据是模拟的。单击一条＝粘贴；Ctrl＋单击多选，底部出现“合并粘贴 / 依次粘贴”；把条目或文件拖到右下角的设备上＝用 LocalSend 发过去（也可以先选中再点设备）；把剪贴板里的图片或文字拖进文件栏＝存成文件；拖到分类名上＝归类；表头的“＋”直接建分类。上方可以切面板尺寸、主题和几种状态。只用了 WPF 能直接画的元素，下面有逐项对照。没有改动项目里的任何文件。</p>
+
+  <div class="controls">
+    <span>面板尺寸</span>
+    <span class="seg" id="sizes">
+      <button data-w="480" data-h="160">紧凑 480×160</button>
+      <button data-w="620" data-h="220" class="on">默认 620×220</button>
+      <button data-w="860" data-h="320">宽敞 860×320</button>
+      <button data-w="1100" data-h="400">最大 1100×400</button>
+    </span>
+    <span>主题</span>
+    <span class="seg" id="themes"><button data-t="dark" class="on">深色</button><button data-t="light">浅色</button></span>
+  </div>
+  <div class="controls">
+    <span>状态</span>
+    <button class="chip on" id="c-ls">LocalSend 已开</button>
+    <button class="chip" id="c-nopeer">附近没有设备</button>
+    <button class="chip" id="c-nofile">文件栏为空</button>
+    <button class="chip" id="c-recv">模拟：手机发来文件</button>
+    <button class="chip" id="c-key">用快捷键打开的（数字键粘贴）</button>
+    <button class="chip" id="c-reset">恢复初始数据</button>
+  </div>
+
+  <div class="stage">
+    <div class="wrap" id="wrap">
+      <div class="panel" id="panel">
+        <div class="topbar">
+          <div class="tabs">
+            <span><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2" width="5" height="5" rx="1.2"/><rect x="9" y="2" width="5" height="5" rx="1.2"/><rect x="2" y="9" width="5" height="5" rx="1.2"/><rect x="9" y="9" width="5" height="5" rx="1.2"/></svg></span>
+            <span><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M1 8h3l2-5 3 10 2-5h4"/></svg></span>
+            <span class="on"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="3" y="3" width="10" height="11" rx="2"/><path d="M6 3V2h4v1M6 7h4M6 10h4"/></svg></span>
+            <span><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 13V9M6 13V6M10 13V8M14 13V3"/></svg></span>
+          </div>
+          <div class="clock">18:10</div>
+          <label class="search" id="search">
+            <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+            <input id="q" placeholder="搜索内容、文件、来源、类型" spellcheck="false">
+            <button id="qx" hidden>×</button>
+          </label>
+          <div class="gear"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></svg></div>
+        </div>
+        <div class="page" id="page"></div>
+        <div class="foot" id="foot"></div>
+      </div>
+      <div id="orbslot"></div>
+    </div>
+  </div>
+  <p class="note">顶栏的页签、时钟、设置照现有样子画的，不在这次范围内，所以压暗了；搜索框属于这一页，改成常驻。右键菜单和“查看详情”的整页视图沿用现有的，原型里没有重画。</p>
+
+  <h2>现在的页面，问题在哪</h2>
+  <div class="cols">
+    <div><img class="now" src="../zh-CN/images/clipboard.png" alt="现有的剪贴板与文件中转页截图"></div>
+    <div class="card">
+      <p class="note" style="margin:0 0 8px">下面是我读代码和文档得出的判断，不是你提过的意见；你提过的（开关放页面上、单击粘贴双击定位、多文件收进时间文件夹、约 500 ms 收回等）都原样保留。</p>
+      <ol>
+        <li><b>发送藏得太深。</b>“发送到”在右键菜单的第二层，附近有哪些设备页面上看不到，也不能把东西拖给设备。你当时说的是“想发什么就发什么”。</li>
+        <li><b>两栏性质不同却固定分宽。</b>文件栏经常是空的，仍占四成；为了补救加了一整页布局设置（2 种排列 × 3 种显示 × 3 种剪贴板视图 × 5 种文件视图）。</li>
+        <li><b>一行里看不出是什么。</b>没有类型标记、没有来源；不能按类型筛；分类、规则、常用语都只能去设置里建。</li>
+        <li><b>搜索弱。</b>要先点按钮，只匹配文字和文件名，图片永远搜不到，不能按来源或类型找。</li>
+        <li><b>多选之后不能粘贴。</b>选中几条只能归类、发送、删除，没有“合在一起粘贴”或“一条一条依次粘贴”。</li>
+        <li><b>按内容该有的操作藏在详情里。</b>打开链接、颜色的三种写法、图片另存，都要先进详情页。</li>
+        <li><b>文件栏不会自己收拾。</b>已不存在的文件一直留着；剪贴板里的图片不能变成文件；临时不想记录时没有暂停。</li>
+        <li><b>名字不统一。</b>页面叫“剪贴板与文件中转”，设置里是“剪贴板”“文件中转”，口头和新设置路径里叫“中转站”。</li>
+      </ol>
+    </div>
+  </div>
+
+  <h2>新设计的规则</h2>
+  <div class="cols">
+    <div class="card">
+      <h3>版面</h3>
+      <ul>
+        <li><b>剪贴板是主体，文件是右边的一只托盘。</b>托盘宽 = 面板宽的 36%（170–300）。托盘里没有文件、LocalSend 也没开时，收成 38 宽的一条边（仍然可以往上拖文件、点开），地方还给剪贴板。</li>
+        <li><b>行高跟面板高度走</b>，沿用 <code>ShelfLayout</code> 的三档（22 / 26 / 30）；高度 ≥ 280 时剪贴板自动变成两行（第二行：来源 · 时间 · 字数），文件在 ≥ 180 时两行。这是“自动”，现有的手动视图仍可在设置里指定。</li>
+        <li><b>行的语法统一：</b>类型标记 → 内容 → 分类点 → 时间。指针移上去，时间让位给这条内容专属的动作。</li>
+        <li><b>表头一行三段：</b>类型（有哪种才出现哪种，带数量；列太窄时合成一个轮换按钮）｜常用和自己的分类、“＋”｜暂停记录、清除。</li>
+        <li><b>设备在托盘底部排成一行胶囊</b>，LocalSend 开着才出现；开关就在托盘表头。</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>功能</h3>
+      <ul>
+        <li><b>拖给设备就是发送。</b>条目、文件、多选都能拖；或先选中再点设备。进度就画在那颗胶囊里（等待接受 → 百分比 → 已发送），传输中再点一次是取消。右键“发送到”保留。</li>
+        <li><b>按内容给动作：</b>链接“打开”；颜色“RGB / HSL”；图片“存为文件”；文字和代码“纯文本”；都有“★”。文件：“位置”“移除”。</li>
+        <li><b>多选可以粘贴：</b>“合并粘贴”按选中顺序用换行连起来一次贴出；“依次粘贴”排成队列，每按一次 Ctrl+V 贴下一条，贴完自动结束。</li>
+        <li><b>类型筛选是自动的</b>，不用建规则；分类可以在页面上建（“＋”），把条目拖到分类名上归类。</li>
+        <li><b>搜索常驻</b>，同时找两边；除了文字和文件名，还匹配来源应用、类型名（“链接”“图片”）、图片里的字。</li>
+        <li><b>暂停记录</b>：表头的暂停键，再点恢复；暂停时列表顶上有一条提示。</li>
+        <li><b>文件栏自己收拾：</b>有失效文件时表头出现“清理 N 个失效”；刚收到的文件标绿并写明来自谁。</li>
+        <li><b>用快捷键打开面板时</b>（面板此时本来就拿了键盘）：前九条显示数字，按数字直接粘贴；直接打字就是搜索；方向键和回车照旧。</li>
+        <li><b>接收不变：</b>面板展开时不弹窗，圆点停在面板旁边；收起后在岛上询问；约 500 ms 收回；多个文件收进时间命名的文件夹。</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>WPF 实现对照</h2>
+  <div class="card">
+    <table>
+      <tr><th style="width:22%">原型里的元素</th><th style="width:40%">WPF 怎么画</th><th>可以直接复用的现有代码</th></tr>
+      <tr><td>托盘（圆角底板）与窄边</td><td><code>Border</code> 圆角 14，底色 <code>fill</code>；宽度用现有的面板尺寸动画（.28 s，同叠放切换的曲线）。窄边上的竖排字逐字堆叠。</td><td><code>ShelfLayout.For</code>（加一个“托盘是否收起”的入参）、<code>ShelfDeck</code> 的曲线、叠放侧条的竖排名字</td></tr>
+      <tr><td>行、悬停动作、选中、闪一下“已粘贴”</td><td>与现在相同：<code>RowFrame</code> 圆角 6；时间与动作在同一格里互换。</td><td><code>RowFrame</code>、<code>AuxSlot</code>、<code>ClipDeeds</code> / <code>FileDeeds</code>（按 <code>ClipKind</code> 换内容）、<code>PasteClip</code>、<code>ShelfRowList</code></td></tr>
+      <tr><td>类型标记</td><td>14 px 的 <code>Path</code> 图标；颜色条目直接用色块，图片用缩略图。</td><td><code>Shelf.Classify</code>、<code>ClipContent</code></td></tr>
+      <tr><td>两行的剪贴板行</td><td>第一行内容，第二行“来源 · 时间 · 字数”。</td><td><code>ClipRowThree</code> 的事实行、<code>Shelf.Count</code>、<code>Shelf.When</code>、<code>ClipEntry.Source</code></td></tr>
+      <tr><td>类型筛选 / 分类 / “＋”</td><td>文字页签，选中 = 主色 + 2 px 强调色下划线；“＋”换成一个 <code>TextBox</code>，回车建分类。</td><td><code>ColumnHeader</code>、分类选择器“分类 ⌄”（窄时）、<code>BeginTyping</code> / <code>EndTyping</code>、设置页建分类的那段逻辑</td></tr>
+      <tr><td>设备胶囊与进度</td><td><code>Border</code> 圆角 13；进度是胶囊内一块按比例变宽的强调色矩形（45% 不透明）；等待时图标做透明度呼吸。</td><td><code>LocalSendService.Peers</code> / <code>Find</code> / <code>Send</code> / <code>Cancel</code> / <code>Note</code>（<code>Fraction</code>、阶段）、<code>TransferWords</code>、<code>ClipItems</code> / <code>FileItems</code></td></tr>
+      <tr><td>拖到设备、拖到分类、拖进托盘</td><td>面板内的拖动：命中测试落点，目标换强调色底。文件拖出面板仍走系统拖放。</td><td><code>AttachFileDrag</code>、<code>ShelfDragEnter/Over/Drop</code>（已经支持落在分类页签上）、托盘的虚线强调色框</td></tr>
+      <tr><td>图片 / 文字存为文件</td><td>写到“保存位置”下，再 <code>AddFiles</code>。</td><td><code>ClipItems</code> 里已有“图片转 PNG、文字转文本文件”的代码；<code>ShelfService</code> 的保存位置</td></tr>
+      <tr><td>底部操作条、依次粘贴</td><td>高 28 的胶囊条。依次粘贴：把下一条放进剪贴板，监听到一次粘贴后换下一条。</td><td><code>PillButton</code>、<code>MainWindow.ShelfSelect.cs</code> 的选择集、<code>PasteClip</code>；“监听到一次粘贴”需要新写（全局 Ctrl+V 钩子或由 BrimDeck 自己代发按键）</td></tr>
+      <tr><td>常驻搜索框</td><td>顶栏里的 <code>TextBox</code>，宽 <code>ShelfLayout.SearchWidth</code>。指针打开的面板不拿焦点，点进搜索框时才拿，离开归还。</td><td><code>RenderShelfToolbar</code>、<code>BeginTyping</code> / <code>TypingTarget</code>、<code>Shelf.Matches</code>（加来源、类型名）</td></tr>
+      <tr><td>搜图片里的字</td><td>记录图片时后台识别一次，文字存进条目。</td><td>系统自带的 <code>Windows.Media.Ocr</code>；项目里只有 <code>demo/AssistantDemo</code> 用过识别，正式代码里要新接</td></tr>
+      <tr><td>数字键粘贴</td><td>仅当面板由快捷键打开。</td><td><code>Native/PanelKeyboard.cs</code></td></tr>
+      <tr><td>面板旁的圆点</td><td>不变。</td><td><code>TransferOrb</code>、<code>TransferNotice</code></td></tr>
+    </table>
+  </div>
+
+  <h2>设置的去留</h2>
+  <div class="card">
+    <ul>
+      <li><b>保留不动：</b>记录剪贴板、保留历史与时长、分类与规则、常用语、不记录的应用、拖出文件的左右键、LocalSend 的名称与保存位置、剪贴板同步。</li>
+      <li><b>页面布局那一页：</b>“剪贴板 / 文件中转的显示方式”各加一项“自动”并设为默认，原有的单行、三行、方块、网格等照旧可选；“排列方式”里并排 = 这版的“主体 + 托盘”，叠放照旧；“两栏宽度”改为托盘宽度（拖分隔线仍可调）。</li>
+      <li><b>可以去掉的只有一项：</b>页面上的 LocalSend 开关从顶栏移到托盘表头，顶栏那个不再需要。</li>
+    </ul>
+  </div>
+
+  <h2>还需要你定的</h2>
+  <div class="card">
+    <ol>
+      <li><b>“自动”要不要做默认？</b>现在的默认是剪贴板单行、文件双行、并排四六分。改默认会让已经习惯的人看到变化；也可以只对新安装生效。</li>
+      <li><b>托盘收成窄边这件事</b>要不要：好处是剪贴板更宽，代价是面板里的东西会随状态变宽窄。不要的话托盘就固定宽度。</li>
+      <li><b>依次粘贴怎么知道“贴了一次”</b>：全局监听 Ctrl+V（最自然，但多一个键盘钩子），还是只在面板里点“下一条”。</li>
+      <li><b>搜图片里的字</b>要不要：用系统自带的识别，不联网，但每张图片记录时多一次后台识别。</li>
+      <li><b>名字：</b>页面、设置、文档统一叫“中转站”，两部分叫“剪贴板”和“文件”，可以吗？</li>
+      <li><b>设备胶囊在紧凑尺寸下</b>占掉文件栏的一行（160 高时文件只剩两行）。可以改成紧凑时只在拖动或有选中时才浮出来。</li>
+      <li>这一版没有碰的：右键菜单、详情页、剪贴板同步、叠放布局。要一起看的话下一版加。</li>
+    </ol>
+  </div>
+</div>
+
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function svg(d, size, extra) { return `<svg width="${size||12}" height="${size||12}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" ${extra||''}>${d}</svg>`; }
+const IC = {
+  text:'<path d="M3 4h10M3 8h10M3 12h6"/>', link:'<path d="M7 9a3 3 0 004.2 0l2-2a3 3 0 00-4.2-4.2l-.8.8M9 7a3 3 0 00-4.2 0l-2 2a3 3 0 004.2 4.2l.8-.8"/>',
+  code:'<path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5"/>', image:'<rect x="2" y="3" width="12" height="10" rx="2"/><path d="M2 11l3.5-3 3 2.5 2-1.5 3.5 3"/>', color:'<circle cx="8" cy="8" r="5"/>',
+  phone:'<rect x="4.5" y="1.5" width="7" height="13" rx="1.8"/><path d="M7.2 12.3h1.6"/>', pc:'<rect x="1.5" y="2.5" width="13" height="8.5" rx="1.5"/><path d="M5.5 14h5M8 11v3"/>',
+  tray:'<path d="M2 9l1.8-5.5h8.4L14 9v3.5H2V9zM2 9h3.5l1 1.8h3l1-1.8H14"/>', pause:'<path d="M5.5 3.5v9M10.5 3.5v9"/>', play:'<path d="M5 3.5l7 4.5-7 4.5z"/>',
+  bin:'<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/>', plus:'<path d="M8 3.5v9M3.5 8h9"/>', arcs:'<path d="M8 2a6 6 0 015.2 3M14 8a6 6 0 01-3 5.2M2.8 11A6 6 0 012 8"/><circle cx="8" cy="8" r="1.6" fill="currentColor" stroke="none"/>',
+  check:'<path d="M3.5 8.5l3 3 6-7"/>'
+};
+const KINDS = [['text','文本'],['link','链接'],['code','代码'],['image','图片'],['color','颜色']];
+const KNAME = Object.fromEntries(KINDS);
+
+function initial() {
+  return {
+    clips: [
+      { id:1, kind:'text', text:'周五下午三点和设计评审中转站 v1，提前把原型发群里', lines:1, src:'微信', when:'刚刚', cats:[] },
+      { id:2, kind:'link', host:'github.com', path:'/localsend/protocol#52-discovery', src:'Edge', when:'2 分钟前', cats:['c1'] },
+      { id:3, kind:'code', text:'var layout = ShelfLayout.For(width, height, share, stacked, shown);', lines:4, src:'Rider', when:'6 分钟前', cats:[] },
+      { id:4, kind:'image', pw:1280, ph:720, ocr:'发票 金额 合计 328.00', src:'截图工具', when:'11 分钟前', cats:[] },
+      { id:5, kind:'color', text:'#9CB9FF', rgb:'rgb(156, 185, 255)', hsl:'hsl(222, 100%, 81%)', src:'Figma', when:'17:42', cats:[] },
+      { id:6, kind:'text', text:'收件地址：上海市徐汇区漕溪北路 88 号 2 号楼 1203', lines:1, src:'常用语', when:'常用', cats:[], fav:true },
+      { id:7, kind:'link', host:'docs.brimdeck.app', path:'/zh-CN/clipboard', src:'Edge', when:'17:20', cats:['c1'] },
+      { id:8, kind:'code', text:'git log --oneline -5', lines:1, src:'终端', when:'16:58', cats:['c2'] },
+      { id:9, kind:'text', text:'这个月的积分还剩 3030，下次配音前再看一眼', lines:2, src:'记事本', when:'16:31', cats:['c2'] },
+      { id:10, kind:'image', pw:640, ph:400, ocr:'', src:'微信', when:'昨天', cats:[] },
+      { id:11, kind:'text', text:'syq@example.com', lines:1, src:'常用语', when:'常用', cats:[], fav:true }
+    ],
+    files: [
+      { id:101, name:'BrimDeck-1.3.2-setup.exe', size:'48.2 MB', date:'2026-11-24', c:'#5B9BFF' },
+      { id:102, name:'设计评审.pptx', size:'6.1 MB', date:'2026-11-25', c:'#E08A5B' },
+      { id:103, name:'录屏', size:'3 项', date:'2026-11-23', c:'#E5C890', dir:true },
+      { id:104, name:'旧版截图.png', size:'', date:'', c:'#7f7f88', gone:true }
+    ],
+    cats: [{ id:'c1', name:'工作', color:'#5B9BFF' }, { id:'c2', name:'待办', color:'#45D1BD' }],
+    peers: [{ id:'p1', name:'小米 14', mobile:true }, { id:'p2', name:'iPad', mobile:true }, { id:'p3', name:'书房台式机', mobile:false }]
+  };
+}
+const S = Object.assign({ w:620, h:220, theme:'dark', ls:true, nopeer:false, keyMode:false, kind:'all', cat:null, q:'', sel:[], queue:null,
+  paused:false, flash:null, xfer:null, incoming:null, adding:false, foot:'' }, initial());
+let DRAG = null, nextId = 200;
+
+function tier() { return S.h < 180 ? { row:22, head:26, body:11.5, two:false, fileTwo:false } : S.h < 280 ? { row:26, head:30, body:12.5, two:false, fileTwo:true } : { row:30, head:32, body:13, two:true, fileTwo:true }; }
+function clipLabel(c) { return c.kind === 'link' ? c.host + c.path : c.kind === 'image' ? `图片 ${c.pw}×${c.ph}` : c.text; }
+function matches(text) { return text.toLowerCase().includes(S.q.toLowerCase()); }
+function shownClips() {
+  return S.clips.filter(c => (S.kind === 'all' || c.kind === S.kind) && (!S.cat || (S.cat === 'fav' ? c.fav : c.cats.includes(S.cat)))
+    && (!S.q || matches(clipLabel(c) + ' ' + c.src + ' ' + KNAME[c.kind] + ' ' + (c.ocr || ''))));
+}
+function shownFiles() { return S.files.filter(f => !S.q || matches(f.name + ' 文件')); }
+function say(text) { S.foot = text; clearTimeout(say.t); say.t = setTimeout(() => { S.foot = ''; $('#foot').textContent = ''; }, 2600); $('#foot').textContent = text; }
+function flash(ids, text) { S.flash = { ids, text }; render(); clearTimeout(flash.t); flash.t = setTimeout(() => { S.flash = null; render(); }, 1200); }
+
+function render() {
+  const t = tier(), wrap = $('#wrap'), panel = $('#panel'), page = $('#page');
+  wrap.style.width = S.w + 'px'; panel.style.height = S.h + 'px'; panel.style.fontSize = t.body + 'px';
+  panel.classList.toggle('light', S.theme === 'light');
+  $('#search').style.width = Math.round(Math.min(280, Math.max(150, S.w * .3))) + 'px';
+  $('#qx').hidden = !S.q;
+  page.textContent = '';
+  const railed = !S.files.length && !S.ls;
+  const trayW = Math.round(Math.min(300, Math.max(170, S.w * .36)));
+  page.append(clipColumn(t, S.w - 28 - 8 - (railed ? 38 : trayW)), railed ? rail() : tray(t, trayW));
+  $('#foot').textContent = S.foot;
+  orb();
+}
+
+function tab(label, on, click, count, color) {
+  const b = el('button', 'tab' + (on ? ' on' : ''));
+  if (color) { const i = el('i'); i.style.background = color; b.append(i); }
+  b.append(label); if (count != null) b.append(el('em', null, count));
+  b.onclick = click; return b;
+}
+function iconButton(icon, tip, click, cls) { const b = el('button', 'ib' + (cls ? ' ' + cls : '')); b.innerHTML = svg(IC[icon], 13); b.title = tip; b.onclick = click; return b; }
+
+function clipColumn(t, width) {
+  const col = el('div', 'col clipcol'), head = el('div', 'head'); head.style.height = t.head + 'px';
+  const counts = {}; S.clips.forEach(c => counts[c.kind] = (counts[c.kind] || 0) + 1);
+  const present = KINDS.filter(k => counts[k[0]]);
+  if (width < 400) {  // 列太窄：类型合成一个轮换按钮
+    const order = ['all', ...present.map(k => k[0])], b = tab(S.kind === 'all' ? '全部' : KNAME[S.kind], true, () => { S.kind = order[(order.indexOf(S.kind) + 1) % order.length]; render(); });
+    b.append(el('em', null, '⌄')); b.title = '点一下换一种类型'; head.append(b);
+  } else {
+    head.append(tab('全部', S.kind === 'all', () => { S.kind = 'all'; render(); }));
+    present.forEach(k => head.append(tab(k[1], S.kind === k[0], () => { S.kind = S.kind === k[0] ? 'all' : k[0]; render(); }, counts[k[0]])));
+  }
+  head.append(el('span', 'bar'));
+  const fav = tab('★ 常用', S.cat === 'fav', () => { S.cat = S.cat === 'fav' ? null : 'fav'; render(); }); dropOn(fav, d => d.side === 'clip', d => fileInto('fav', d.ids)); head.append(fav);
+  if (width >= 330) S.cats.forEach(c => { const b = tab(c.name, S.cat === c.id, () => { S.cat = S.cat === c.id ? null : c.id; render(); }, null, c.color); dropOn(b, d => d.side === 'clip', d => fileInto(c.id, d.ids)); head.append(b); });
+  if (S.adding) {
+    const box = el('input', 'newcat'); box.placeholder = '分类名，回车';
+    box.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter' && box.value.trim()) { const colors = ['#B294FF', '#E08A5B', '#F2777F', '#E5C890']; S.cats.push({ id:'c' + (++nextId), name:box.value.trim().slice(0, 6), color:colors[S.cats.length % 4] }); S.adding = false; render(); say('分类建好了，把条目拖到它上面就能归类'); } if (e.key === 'Escape') { S.adding = false; render(); } };
+    box.onblur = () => { if (S.adding) { S.adding = false; render(); } };
+    head.append(box); setTimeout(() => box.focus());
+  } else head.append(iconButton('plus', '新建分类', () => { S.adding = true; render(); }));
+  head.append(el('span', 'sp'));
+  head.append(iconButton(S.paused ? 'play' : 'pause', S.paused ? '继续记录' : '暂停记录', () => { S.paused = !S.paused; render(); }, S.paused ? 'on' : ''));
+  head.append(iconButton('bin', '清除（常用和“一直保留”的分类不动）', () => { S.clips = S.clips.filter(c => c.fav || c.cats.length); S.sel = []; render(); }));
+  col.append(head);
+
+  if (S.paused) { const b = el('div', 'banner', '记录已暂停，新复制的内容不会进来'); const r = el('button', null, '继续'); r.onclick = () => { S.paused = false; render(); }; b.append(r); col.append(b); }
+  const list = el('div', 'list'), rows = shownClips();
+  if (!rows.length) { const e = el('div', 'empty'); e.append(el('b', null, S.q ? '没有匹配的内容' : S.cat ? '这个分类还没有内容' : '复制的内容会显示在这里'), el('span', null, S.q ? '试试来源或类型，例如“微信”“链接”' : S.cat ? '把条目拖到分类名上' : '单击粘贴，拖给设备发送')); list.append(e); }
+  rows.forEach((c, i) => list.append(clipRow(c, i, t)));
+  list.onclick = e => { if (e.target === list && S.sel.length) { S.sel = []; render(); } };
+  col.append(list);
+
+  if (S.queue) {
+    const next = S.clips.find(c => c.id === S.queue.ids[S.queue.at]), bar = el('div', 'bar2'), s = el('span');
+    s.append(el('b', null, `依次粘贴 ${S.queue.at + 1} / ${S.queue.ids.length}`), ' · 下一条：' + (next ? clipLabel(next) : ''));
+    bar.append(s, pill('模拟按一次 Ctrl+V', 'pri', stepQueue), pill('结束', '', () => { S.queue = null; render(); }));
+    col.append(bar);
+  } else if (S.sel.length > 1) {
+    const bar = el('div', 'bar2'), s = el('span'); s.append(el('b', null, `已选 ${S.sel.length} 条`), S.ls ? ' · 点右下角的设备可发送' : '');
+    bar.append(s, pill('合并粘贴', 'pri', () => { const ids = S.sel; S.sel = []; flash(ids, '已粘贴'); say(`${ids.length} 条按选中顺序用换行连起来，一次粘贴`); }),
+      pill('依次粘贴', '', () => { S.queue = { ids:S.sel, at:0 }; S.sel = []; render(); }),
+      pill('★', '', () => fileInto('fav', S.sel)), pill('删除', 'red', () => { S.clips = S.clips.filter(c => !S.sel.includes(c.id)); S.sel = []; render(); }), pill('✕', '', () => { S.sel = []; render(); }));
+    col.append(bar);
+  }
+  return col;
+}
+function pill(text, cls, click) { const b = el('button', 'pill ' + cls, text); b.onclick = e => { e.stopPropagation(); click(); }; return b; }
+function stepQueue() {
+  const q = S.queue, id = q.ids[q.at]; q.at++;
+  if (q.at >= q.ids.length) { S.queue = null; say('队列贴完了'); }
+  flash([id], '已粘贴');
+}
+function fileInto(cat, ids) {
+  S.clips.forEach(c => { if (!ids.includes(c.id)) return; if (cat === 'fav') c.fav = true; else if (!c.cats.includes(cat)) c.cats.push(cat); });
+  S.sel = []; render(); say(cat === 'fav' ? '已加入常用，一直保留' : '已归入“' + S.cats.find(c => c.id === cat).name + '”');
+}
+
+function clipRow(c, index, t) {
+  const flashing = S.flash && S.flash.ids.includes(c.id);
+  const row = el('div', 'row' + (S.sel.includes(c.id) ? ' sel' : '') + (flashing ? ' flash' : ''));
+  row.style.height = (t.two ? 44 : t.row) + 'px';
+  const k = el('span', 'k');
+  if (S.keyMode && index < 9) { k.classList.add('num'); k.textContent = index + 1; } else if (c.kind !== 'color' && c.kind !== 'image') k.innerHTML = svg(IC[c.kind], 12); else k.innerHTML = svg(IC[c.kind], 12);
+  k.title = KNAME[c.kind];
+  const body = el('div', 'body'), l1 = el('div', 'l1');
+  if (c.kind === 'link') { l1.append(c.host); l1.append(el('s', null, c.path)); }
+  else if (c.kind === 'image') { l1.append(el('span', 'thumb'), `图片 ${c.pw}×${c.ph}`); if (S.q && c.ocr && matches(c.ocr)) l1.append(el('span', 'more', '图里有“' + S.q + '”')); }
+  else if (c.kind === 'color') { const sw = el('span', 'sw'); sw.style.background = c.text; l1.append(sw, c.text); l1.classList.add('mono'); }
+  else { l1.append(c.text); if (c.kind === 'code') l1.classList.add('mono'); }
+  if (c.lines > 1 && !t.two) { l1.append(el('span', 'more', `+${c.lines - 1} 行`)); }
+  body.append(l1);
+  if (t.two) body.append(el('div', 'l2', [c.src, c.when, c.kind === 'image' ? '' : c.kind === 'color' ? 'HEX' : `${clipLabel(c).length} 字` + (c.lines > 1 ? ` · ${c.lines} 行` : '')].filter(Boolean).join(' · ')));
+  const marks = el('div', 'marks');
+  if (c.fav) marks.append(el('i', 'star', '★'));
+  c.cats.slice(0, 3).forEach(id => { const cat = S.cats.find(x => x.id === id); if (cat) { const i = el('i'); i.style.background = cat.color; i.title = cat.name; marks.append(i); } });
+  const aux = el('span', 'aux', flashing ? S.flash.text : t.two ? '' : c.when);
+  const acts = el('div', 'acts');
+  const act = (label, tip, fn, cls) => { const b = el('button', 'act' + (cls ? ' ' + cls : ''), label); b.title = tip; b.onclick = e => { e.stopPropagation(); fn(); }; acts.append(b); };
+  if (c.kind === 'link') act('打开', '在浏览器中打开', () => say('在浏览器中打开 ' + c.host));
+  if (c.kind === 'color') { act('RGB', '粘贴 ' + c.rgb, () => flash([c.id], '已粘贴 RGB')); act('HSL', '粘贴 ' + c.hsl, () => flash([c.id], '已粘贴 HSL')); }
+  if (c.kind === 'image') act('存为文件', '存成 PNG 放进文件栏', () => toFiles([c.id]));
+  if (c.kind === 'text' || c.kind === 'code') act('纯文本', '粘贴为纯文本', () => flash([c.id], '已粘贴纯文本'));
+  act(c.fav ? '★' : '☆', c.fav ? '移出常用' : '加入常用', () => { c.fav = !c.fav; render(); });
+  row.append(k, body, marks, aux, acts);
+  row.title = t.two ? '' : `${KNAME[c.kind]} · 来自 ${c.src}`;
+  row.onclick = e => {
+    if (e.ctrlKey || e.metaKey) { S.sel = S.sel.includes(c.id) ? S.sel.filter(x => x !== c.id) : [...S.sel, c.id]; render(); return; }
+    if (S.sel.length) S.sel = [];
+    flash([c.id], '已粘贴');
+  };
+  row.draggable = true;
+  row.ondragstart = e => { const ids = S.sel.includes(c.id) ? S.sel.slice() : [c.id]; DRAG = { side:'clip', ids }; e.dataTransfer.setData('text/plain', clipLabel(c)); e.dataTransfer.effectAllowed = 'copy'; };
+  row.ondragend = () => { DRAG = null; };
+  return row;
+}
+function toFiles(ids) {
+  let n = 0;
+  ids.forEach(id => { const c = S.clips.find(x => x.id === id); if (!c) return; n++;
+    S.files.unshift(c.kind === 'image' ? { id:++nextId, name:`剪贴板图片 ${c.pw}×${c.ph}.png`, size:'412 KB', date:'2026-11-25', c:'#B294FF', fresh:'来自剪贴板' }
+      : { id:++nextId, name:'剪贴板 ' + clipLabel(c).slice(0, 8) + '.txt', size:'1 KB', date:'2026-11-25', c:'#9aa0ad', fresh:'来自剪贴板' }); });
+  render(); if (n) say(n + ' 条内容存成文件，放进了文件栏');
+}
+
+function dropOn(node, accepts, drop) {
+  node.ondragover = e => { if (DRAG && accepts(DRAG)) { e.preventDefault(); node.classList.add('over'); } };
+  node.ondragleave = () => node.classList.remove('over');
+  node.ondrop = e => { e.preventDefault(); node.classList.remove('over'); const d = DRAG; DRAG = null; if (d) drop(d); };
+}
+
+function rail() {
+  const r = el('div', 'rail'); r.innerHTML = svg(IC.tray, 15);
+  r.append(el('div', 'v', '文件中转'));
+  const dot = el('button', 'ls'); dot.append(el('i')); dot.title = 'LocalSend 已关闭，点一下开启'; dot.style.padding = '0 7px';
+  dot.onclick = e => { e.stopPropagation(); setLs(true); }; r.append(dot);
+  r.title = '把文件拖到这里；剪贴板里的图片和文字也可以拖进来存成文件';
+  r.onclick = () => say('文件栏是空的：把文件拖到这条边上就会展开');
+  dropOn(r, d => d.side === 'clip', d => toFiles(d.ids));
+  return r;
+}
+
+function tray(t, width) {
+  const tr = el('div', 'col tray'); tr.style.width = width + 'px';
+  const head = el('div', 'head'); head.style.height = t.head + 'px';
+  head.append(el('span', 'title', '文件'));
+  const gone = S.files.filter(f => f.gone).length;
+  if (gone) { const b = el('button', 'act', `清理 ${gone} 个失效`); b.style.marginLeft = '6px'; b.onclick = () => { S.files = S.files.filter(f => !f.gone); render(); }; head.append(b); }
+  else if (S.files.length) head.append(el('span', 'sub', S.files.length + ' 项'));
+  head.append(el('span', 'sp'));
+  const ls = el('button', 'ls' + (S.ls ? ' on' : '')); ls.append(el('i'), 'LocalSend');
+  ls.title = S.ls ? '已开启，本机名称：书房的 BrimDeck。点一下关闭' : '已关闭，点一下开启'; ls.onclick = () => setLs(!S.ls); head.append(ls);
+  if (S.files.length) head.append(iconButton('bin', '清空文件栏（不删除原文件）', () => { S.files = []; render(); }));
+  tr.append(head);
+
+  const list = el('div', 'list'), files = shownFiles();
+  if (!files.length) { const e = el('div', 'empty'); e.append(el('b', null, S.q ? '没有匹配的文件' : '把文件拖到这里'), el('span', null, S.q ? '' : S.ls ? '别的设备发来的也会收在这里' : '只记位置，不复制文件')); list.append(e); }
+  files.forEach(f => list.append(fileRow(f, t)));
+  tr.append(list);
+  dropOn(tr, d => d.side === 'clip', d => toFiles(d.ids));
+
+  if (S.ls) {
+    const devs = el('div', 'devs'), peers = S.nopeer ? [] : S.peers;
+    if (!peers.length) devs.append(el('div', 'hint', '正在查找设备… 请在对方设备上打开 LocalSend'));
+    peers.forEach(p => devs.append(device(p, width / peers.length < 78)));
+    tr.append(devs);
+  }
+  return tr;
+}
+function fileRow(f, t) {
+  const flashing = S.flash && S.flash.ids.includes(f.id);
+  const row = el('div', 'row' + (flashing ? ' flash' : '')); row.style.height = (t.fileTwo ? Math.max(34, t.row + 10) : t.row) + 'px';
+  const ic = el('span', 'fic' + (f.dir ? ' dir' : '')); ic.style.setProperty('--c', f.c); if (f.gone) ic.style.opacity = .45;
+  const body = el('div', 'body'), l1 = el('div', 'l1', f.name); if (f.gone) l1.style.opacity = .45; body.append(l1);
+  const meta = f.gone ? '已不存在' : f.fresh ? f.fresh : t.fileTwo ? [f.size, f.date].filter(Boolean).join(' · ') : f.size;
+  let aux = null;
+  if (t.fileTwo) { const l2 = el('div', 'l2', meta); if (f.gone) l2.style.color = 'var(--warn)'; if (f.fresh) l2.style.color = 'var(--ok)'; body.append(l2); if (flashing) aux = el('span', 'aux', S.flash.text); }
+  else aux = el('span', 'aux' + (f.gone ? ' bad' : f.fresh ? ' new' : ''), flashing ? S.flash.text : meta);
+  const acts = el('div', 'acts');
+  const act = (label, tip, fn, cls) => { const b = el('button', 'act' + (cls ? ' ' + cls : ''), label); b.title = tip; b.onclick = e => { e.stopPropagation(); fn(); }; acts.append(b); };
+  if (!f.gone) act('位置', '在文件夹中显示（双击这一行也可以）', () => say('在文件夹中显示 ' + f.name));
+  act('移除', '从文件栏移除，不删除原文件', () => { S.files = S.files.filter(x => x !== f); render(); }, 'x');
+  row.append(ic, body); if (aux) row.append(aux); row.append(acts);
+  let timer = null;
+  row.onclick = () => { if (f.gone) { say('这个文件已经不在原来的位置了'); return; } clearTimeout(timer); timer = setTimeout(() => flash([f.id], '已粘贴'), 220); };
+  row.ondblclick = () => { clearTimeout(timer); if (!f.gone) say('在文件夹中显示 ' + f.name); };
+  row.draggable = !f.gone;
+  row.ondragstart = e => { DRAG = { side:'file', ids:[f.id] }; e.dataTransfer.setData('text/plain', f.name); e.dataTransfer.effectAllowed = 'copyMove'; };
+  row.ondragend = () => { DRAG = null; };
+  return row;
+}
+
+function device(p, tight) {
+  const x = S.xfer && S.xfer.peer === p.id ? S.xfer : null;
+  const d = el('button', 'dev' + (x ? ' ' + x.phase : '') + (!x && S.sel.length ? ' ready' : ''));
+  if (x && x.phase === 'run') { const f = el('i', 'fill'); f.style.width = Math.round(x.frac * 100) + '%'; d.append(f); }
+  const icon = el('span'); icon.style.display = 'grid'; icon.innerHTML = svg(x && x.phase === 'done' ? IC.check : IC[p.mobile ? 'phone' : 'pc'], 12); d.append(icon.firstChild);
+  const word = !x ? p.name : x.phase === 'wait' ? '等待接受' : x.phase === 'run' ? Math.round(x.frac * 100) + '%' : x.phase === 'done' ? '已发送' : '已取消';
+  if (!tight || x) d.append(el('span', null, word));
+  d.title = x ? (x.phase === 'done' || x.phase === 'fail' ? p.name : `正在发给 ${p.name}（${x.what}），点一下取消`) : S.sel.length ? `把选中的 ${S.sel.length} 条发给 ${p.name}` : `${p.name}：把条目或文件拖到这里发送`;
+  d.onclick = () => {
+    if (x && (x.phase === 'wait' || x.phase === 'run')) { stopXfer('fail'); return; }
+    if (S.xfer) { say('一次只能进行一个传输'); return; }
+    if (S.sel.length) { const n = S.sel.length; S.sel = []; send(p, n + ' 条内容'); } else say('把条目或文件拖到设备上，或者先选中再点设备');
+  };
+  dropOn(d, () => !S.xfer, drag => { const n = drag.ids.length; S.sel = []; send(p, drag.side === 'file' ? S.files.find(f => f.id === drag.ids[0]).name : n > 1 ? n + ' 条内容' : '1 条内容'); });
+  return d;
+}
+let xferTimer = null;
+function send(p, what) {
+  S.xfer = { peer:p.id, phase:'wait', frac:0, what }; render(); say(`发给 ${p.name}：${what}，等待对方接受`);
+  xferTimer = setTimeout(function step() {
+    if (!S.xfer) return;
+    if (S.xfer.phase === 'wait') S.xfer.phase = 'run'; else S.xfer.frac = Math.min(1, S.xfer.frac + .09);
+    if (S.xfer.frac >= 1) { stopXfer('done'); return; }
+    render(); xferTimer = setTimeout(step, S.xfer.frac ? 130 : 900);
+  }, 900);
+}
+function stopXfer(phase) { clearTimeout(xferTimer); if (!S.xfer) return; S.xfer.phase = phase; render(); xferTimer = setTimeout(() => { S.xfer = null; render(); }, 1500); }
+function setLs(on) { S.ls = on; if (!on) { clearTimeout(xferTimer); S.xfer = null; S.incoming = null; } $('#c-ls').classList.toggle('on', on); $('#c-ls').textContent = on ? 'LocalSend 已开' : 'LocalSend 已关'; render(); }
+
+// 展开时收到东西：不弹窗，圆点停在面板旁边（沿用现有做法）。原型里点圆点 = 接受。
+function orb() {
+  const slot = $('#orbslot'); slot.textContent = '';
+  const inc = S.incoming; if (!inc) return;
+  const o = el('div', 'orb ' + inc.phase); o.style.color = inc.phase === 'done' ? '#3ecf8e' : '#fff';
+  o.innerHTML = svg(inc.phase === 'done' ? IC.check : IC.arcs, 18);
+  o.title = '现有的传输圆点';
+  const tip = el('div', 'orbtip', inc.phase === 'ask' ? '小米 14 想发来 3 张照片 · 真实情况下移开指针，岛收起后询问；这里点圆点接受' : inc.phase === 'run' ? '正在接收…' : '已接收，收在文件栏里');
+  o.onclick = () => { if (inc.phase !== 'ask') return; inc.phase = 'run'; render();
+    setTimeout(() => { if (S.incoming !== inc) return; inc.phase = 'done'; S.files.unshift({ id:++nextId, name:'2026-11-25 18.10.42', size:'3 项', date:'2026-11-25', c:'#E5C890', dir:true, fresh:'刚收到 · 来自 小米 14' }); render();
+      setTimeout(() => { if (S.incoming === inc) { S.incoming = null; render(); } }, 1600); }, 1400); };
+  slot.append(o, tip);
+}
+
+// 上方的控制
+function seg(id, fn) { $(id).onclick = e => { const b = e.target.closest('button'); if (!b) return; $(id).querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); fn(b); render(); }; }
+seg('#sizes', b => { S.w = +b.dataset.w; S.h = +b.dataset.h; });
+seg('#themes', b => { S.theme = b.dataset.t; });
+$('#c-ls').onclick = () => setLs(!S.ls);
+$('#c-nopeer').onclick = e => { S.nopeer = !S.nopeer; e.target.classList.toggle('on', S.nopeer); render(); };
+$('#c-nofile').onclick = () => { S.files = []; render(); };
+$('#c-recv').onclick = () => { if (!S.ls) setLs(true); S.incoming = { phase:'ask' }; render(); };
+$('#c-key').onclick = e => { S.keyMode = !S.keyMode; e.target.classList.toggle('on', S.keyMode); render(); if (S.keyMode) say('按 1–9 粘贴对应的条目，直接打字就是搜索'); };
+$('#c-reset').onclick = () => { Object.assign(S, initial(), { sel:[], queue:null, kind:'all', cat:null, q:'', paused:false, xfer:null, incoming:null }); $('#q').value = ''; render(); };
+$('#q').oninput = e => { S.q = e.target.value.trim(); render(); };
+$('#qx').onclick = () => { S.q = ''; $('#q').value = ''; render(); };
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') { if (e.key === 'Escape') { S.q = ''; e.target.value = ''; e.target.blur(); render(); } return; }
+  if (e.key === 'Escape') { if (S.queue) S.queue = null; else S.sel = []; render(); return; }
+  if (!S.keyMode || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (/^[1-9]$/.test(e.key)) { const c = shownClips()[+e.key - 1]; if (c) flash([c.id], '已粘贴'); }
+  else if (e.key.length === 1) $('#q').focus();
+});
+render();
+</script>
+</body>
+</html>

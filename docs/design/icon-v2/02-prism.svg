@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Glint — 02-prism">
+<defs>
+  <filter id="shadow" x="-40%" y="-40%" width="180%" height="190%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="23"/></filter>
+  <filter id="soft" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="12"/></filter>
+  <linearGradient id="darkTile" x1="180" y1="70" x2="760" y2="950" gradientUnits="userSpaceOnUse"><stop stop-color="#303339"/><stop offset=".36" stop-color="#161a20"/><stop offset="1" stop-color="#0c111a"/></linearGradient>
+  <linearGradient id="lightTile" x1="240" y1="70" x2="740" y2="950" gradientUnits="userSpaceOnUse"><stop stop-color="#ffffff"/><stop offset=".64" stop-color="#eef2f6"/><stop offset="1" stop-color="#d7e0eb"/></linearGradient>
+  <linearGradient id="tileRim" x1="260" y1="60" x2="800" y2="940" gradientUnits="userSpaceOnUse"><stop stop-color="#ffffff" stop-opacity=".23"/><stop offset=".5" stop-color="#ffffff" stop-opacity=".025"/><stop offset="1" stop-color="#b1cbef" stop-opacity=".09"/></linearGradient>
+  <clipPath id="tileClip"><rect x="56" y="56" width="912" height="912" rx="226"/></clipPath>
+
+  <path id="crystal" d="M461 245C485 205 537 205 561 245L793 633C824 686 797 729 738 729H284C225 729 198 686 229 633Z"/>
+  <clipPath id="crystalClip"><use xlink:href="#crystal"/></clipPath>
+  <linearGradient id="glass" x1="308" y1="270" x2="685" y2="779" gradientUnits="userSpaceOnUse"><stop stop-color="#e8fcff"/><stop offset=".4" stop-color="#90d4ec"/><stop offset="1" stop-color="#85a0e4"/></linearGradient>
+  <linearGradient id="leftFace" x1="494" y1="240" x2="277" y2="679" gradientUnits="userSpaceOnUse"><stop stop-color="#eeffff" stop-opacity=".7"/><stop offset=".45" stop-color="#95d9e9" stop-opacity=".36"/><stop offset="1" stop-color="#278cac" stop-opacity=".68"/></linearGradient>
+  <linearGradient id="rightFace" x1="639" y1="351" x2="575" y2="686" gradientUnits="userSpaceOnUse"><stop stop-color="#fbfdff" stop-opacity=".85"/><stop offset=".42" stop-color="#c0dcff" stop-opacity=".75"/><stop offset="1" stop-color="#9cbbfb" stop-opacity=".8"/></linearGradient>
+  <linearGradient id="baseFace" x1="329" y1="616" x2="698" y2="750" gradientUnits="userSpaceOnUse"><stop stop-color="#4778b3" stop-opacity=".62"/><stop offset=".57" stop-color="#839cde" stop-opacity=".78"/><stop offset="1" stop-color="#bbb6ef" stop-opacity=".64"/></linearGradient>
+  <linearGradient id="side" x1="364" y1="620" x2="679" y2="785" gradientUnits="userSpaceOnUse"><stop stop-color="#4d9cac"/><stop offset="1" stop-color="#8192ce"/></linearGradient>
+  <linearGradient id="rim" x1="404" y1="261" x2="664" y2="751" gradientUnits="userSpaceOnUse"><stop stop-color="#ffffff"/><stop offset=".35" stop-color="#ecffff" stop-opacity=".62"/><stop offset="1" stop-color="#f6f1ff" stop-opacity=".82"/></linearGradient>
+  <radialGradient id="reflection" cx="388" cy="372" r="222" gradientUnits="userSpaceOnUse"><stop stop-color="#ffffff" stop-opacity=".65"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></radialGradient>
+</defs>
+<rect x="56" y="68" width="912" height="912" rx="226" fill="#051323" opacity=".2" filter="url(#soft)"/>
+<rect x="56" y="56" width="912" height="912" rx="226" fill="url(#lightTile)"/>
+<g clip-path="url(#tileClip)">
+  <ellipse cx="513" cy="780" rx="246" ry="31" fill="#536e9a" opacity=".2" filter="url(#shadow)"/>
+  <use xlink:href="#crystal" transform="translate(0 27)" fill="#35537d" opacity=".2" filter="url(#shadow)"/>
+  <use xlink:href="#crystal" transform="translate(0 15)" fill="url(#side)"/>
+  <use xlink:href="#crystal" fill="url(#glass)"/>
+  <g clip-path="url(#crystalClip)">
+    <path d="M511 218L212 711L500 536Z" fill="url(#leftFace)"/>
+    <path d="M511 218L500 536L816 711Z" fill="url(#rightFace)"/>
+    <path d="M212 711L500 536L816 711Z" fill="url(#baseFace)"/>
+    <rect x="200" y="200" width="640" height="550" fill="url(#reflection)"/>
+    <path d="M508 256L500 536L768 697M500 536L253 697" stroke="#e7fcff" stroke-opacity=".34" stroke-width="3" fill="none" stroke-linejoin="round"/>
+  </g>
+  <use xlink:href="#crystal" fill="none" stroke="url(#rim)" stroke-width="4"/>
+  <path d="M264 631L473 283C488 255 511 244 534 256" stroke="#f7ffff" stroke-opacity=".7" stroke-width="5" fill="none" stroke-linecap="round"/>
+  <path d="M292 714H727" stroke="#e0eaff" stroke-opacity=".7" stroke-width="4" fill="none" stroke-linecap="round"/>
+</g>
+<rect x="58" y="58" width="908" height="908" rx="224" fill="none" stroke="url(#tileRim)" stroke-width="2"/>
+</svg>

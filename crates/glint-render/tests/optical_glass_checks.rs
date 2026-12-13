@@ -182,6 +182,7 @@ fn default_glass_params(w: u32, h: u32, tall: f32) -> GlassDrawParams {
         rim_color: pal.rim,
         ripples: [[0.0; 4]; 2],
         orbs: [DropletOrbUniform::default(); 3],
+        effects: glint_render::GlassEffects::default(),
     }
 }
 
@@ -337,6 +338,7 @@ fn solid_dark_and_light_themes_render_clean_surfaces() {
         rim_color: dark_pal.rim,
         ripples: [[0.0; 4]; 2],
         orbs: [DropletOrbUniform::default(); 3],
+        effects: glint_render::GlassEffects::default(),
     };
     let dark = render_offscreen(w, h, None, &dark_params);
     let dc = px(&dark, w, w / 2, h / 2);
@@ -390,6 +392,7 @@ fn independent_spherical_agent_orbs_refract_with_rgb_dispersion_and_clear_gap() 
         rim_color: pal.rim,
         ripples: [[0.0; 4]; 2],
         orbs: [DropletOrbUniform::default(); 3],
+        effects: glint_render::GlassEffects::default(),
     };
     // Two independent circular orbs spaced 41px apart (radius 16.5 -> 8px clear gap)
     params.orbs[0] = DropletOrbUniform {
@@ -466,6 +469,7 @@ fn concave_notch_shoulders_flare_outward_at_top_bezel() {
         rim_color: dark_pal.rim,
         ripples: [[0.0; 4]; 2],
         orbs: [DropletOrbUniform::default(); 3],
+        effects: glint_render::GlassEffects::default(),
     };
     let out = render_offscreen(w, h, None, &params);
     // Inside top-left outward-flaring shoulder (x = 52 < inner_left 56, y = 1) must be FILLED
@@ -481,4 +485,91 @@ fn concave_notch_shoulders_flare_outward_at_top_bezel() {
     );
     // Main inner body (x = 70, y = 24) must be FILLED
     assert!(px(&out, w, 70, 24).3 > 220);
+}
+
+fn pattern_fixture()->GlassDrawParams {
+    let c=Color4::from_hex(0x445566,1.0);
+    GlassDrawParams{canvas_w_px:180.0,canvas_h_px:120.0,dpi_scale:1.0,tall_factor:0.0,time_sec:0.0,
+        rect_left_px:20.0,rect_top_px:20.0,rect_w_px:140.0,rect_h_px:80.0,radius_top_px:20.0,radius_bot_px:20.0,
+        shoulder_px:0.0,refraction_mix:0.0,is_glass:false,is_light:false,shadow_opacity:0.0,surface_top:c,surface_bot:c,
+        rim_color:Color4::from_hex(0,0.0),ripples:[[0.0;4];2],orbs:[DropletOrbUniform::default();3],effects:glint_render::GlassEffects::default()}
+}
+#[test]
+fn texture_is_inert_without_pixel_blocks() {
+    let mut params=pattern_fixture();let baseline=render_offscreen(180,120,None,&params);
+    params.effects.texture=0.12;assert_eq!(baseline,render_offscreen(180,120,None,&params));
+}
+#[test]
+fn pixel_texture_is_clipped_and_stable_within_each_block() {
+    let mut params=pattern_fixture();params.effects.pixel=4.0;params.effects.texture=0.12;
+    let out=render_offscreen(180,120,None,&params);
+    assert_eq!(px(&out,180,20,20).3,0);assert_eq!(px(&out,180,60,52).3,255);
+    let cell=px(&out,180,60,52);for x in 61..64{assert_eq!(cell,px(&out,180,x,52));}
+    let unique:std::collections::BTreeSet<_>=(48..124).step_by(4).map(|x|px(&out,180,x,52)).collect();assert!(unique.len()>4);
+    for y in 0..120 {for x in 0..20 {assert_eq!(px(&out,180,x,y).3,0);}}
+}
+
+#[test]
+fn liquid_sdf_merges_island_and_tethered_orb_into_smooth_concave_bridge() {
+    let (w, h) = (320, 100);
+    let dark_pal = ThemeKind::Dark.palette();
+    let mut effects = glint_render::GlassEffects::from_palette(dark_pal, glint_core::ScreenEdge::Top, false);
+    // Pill right edge = 20 + 186 = 206, cy = 50, pill R = 18.
+    // Orb at cx = 223, r = 13 -> gap between pill cap (206) and orb left rim (210) is 4px (midpoint x = 208).
+    effects.orb_liquid[0] = [1.08, 1.0 / 1.08, 3.6, 0.75];
+    let mut params = GlassDrawParams {
+        canvas_w_px: w as f32,
+        canvas_h_px: h as f32,
+        dpi_scale: 1.0,
+        tall_factor: 0.0,
+        time_sec: 0.25,
+        rect_left_px: 20.0,
+        rect_top_px: 32.0,
+        rect_w_px: 186.0,
+        rect_h_px: 36.0,
+        radius_top_px: 18.0,
+        radius_bot_px: 18.0,
+        shoulder_px: 0.0,
+        refraction_mix: 0.0,
+        is_glass: false,
+        is_light: false,
+        shadow_opacity: 0.0,
+        surface_top: dark_pal.surface_top,
+        surface_bot: dark_pal.surface_bottom,
+        rim_color: dark_pal.rim,
+        ripples: [[0.0; 4]; 2],
+        orbs: [DropletOrbUniform::default(); 3],
+        effects,
+    };
+    params.orbs[0] = DropletOrbUniform {
+        cx_px: 223.0,
+        cy_px: 50.0,
+        radius_px: 13.0,
+        alpha: 1.0,
+        r: 0.22,
+        g: 0.60,
+        b: 1.0,
+        pulse: 0.0,
+    };
+    let fused = render_offscreen(w, h, None, &params);
+    // Midpoint bridge (x = 208, y = 50) MUST be fused solidly by C2 sminCubic!
+    assert!(
+        px(&fused, w, 208, 50).3 > 200,
+        "expected solid C2 liquid bridge at gap midpoint, got alpha={}",
+        px(&fused, w, 208, 50).3
+    );
+    // Concave waist: above the neck at y = 50 - 12 = 38 must be transparent (waist < orb radius 13!)
+    assert_eq!(
+        px(&fused, w, 208, 38).3,
+        0,
+        "liquid bridge waist must stay concave and narrower than the orb"
+    );
+    // Orb center itself is filled and tinted with the agent accent
+    assert!(px(&fused, w, 223, 50).3 > 220);
+
+    // Dropping k_cubic to 0 snaps the liquid bridge cleanly!
+    params.effects.orb_liquid[0][2] = 0.0;
+    params.orbs[0].alpha = 0.0;
+    let snapped = render_offscreen(w, h, None, &params);
+    assert_eq!(px(&snapped, w, 208, 50).3, 0);
 }

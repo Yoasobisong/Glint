@@ -1,5 +1,5 @@
 use glint_core::{
-    AgentPhase, AgentProvider, AgentSession, AgentSnapshot, AppSnapshot, ClipEntry, ClipLayoutKind,
+    AgentPhase, AgentProvider, AgentSession, AgentSnapshot, AppSnapshot, ClipEntry,
     GlintConfig, IslandState, MonitorDetailKind, PageKind, ProcEntry, ProcessSort, ThemeKind,
 };
 use glint_ui::{UiAction, UiViewState, compute_layout, hit_test_click, hit_test_point};
@@ -21,6 +21,7 @@ fn sample_data_with_two_agents() -> AppSnapshot {
                 duration_sec: 42,
                 age_sec: 4,
                 updated_epoch_sec: 100,
+                ..Default::default()
             },
             AgentSession {
                 key: "a1".into(),
@@ -35,8 +36,10 @@ fn sample_data_with_two_agents() -> AppSnapshot {
                 duration_sec: 65,
                 age_sec: 2,
                 updated_epoch_sec: 99,
+                ..Default::default()
             },
         ],
+        ..Default::default()
     };
     data.monitor.top_cpu_procs = vec![ProcEntry {
         pid: 4242,
@@ -45,6 +48,10 @@ fn sample_data_with_two_agents() -> AppSnapshot {
         cpu_percent: 12.5,
         mem_mb: 512.0,
         icon_bgra: None,
+        created_at:100,
+        cpu_available:true,
+        memory_available:true,
+        ..Default::default()
     }];
     data.hub.clips = vec![ClipEntry {
         id: 1,
@@ -52,11 +59,9 @@ fn sample_data_with_two_agents() -> AppSnapshot {
         full_text: "hello glint".into(),
         time_label: "23:40".into(),
         kind_label: "文本".into(),
-        pinned: false,
-        is_image: false,
-        image_w: 0,
-        image_h: 0,
-        image_bgra: None,
+        source_app: "Notepad".into(),
+        lines: 1,
+        ..Default::default()
     }];
     data
 }
@@ -76,17 +81,22 @@ fn collapsed_pill_and_independent_agent_orbs_keep_gap_clickthrough() {
     assert!(matches!(act, UiAction::ExpandFromPill { .. }));
 
     // Independent circular orb #1 & #2 hit cleanly
-    let orb1_x = layout.island.x + layout.island.w + 8.0 + 17.0;
-    let orb2_x = orb1_x + 41.0;
+    let orbs=glint_ui::compute_orb_uniforms(&state,&data,&cfg,1.0,0.0);
+    let orb1_x = orbs[0].cx_px;
+    let orb2_x = orbs[1].cx_px;
     assert!(hit_test_point(&state, &data, &cfg, orb1_x, py));
     assert!(hit_test_point(&state, &data, &cfg, orb2_x, py));
     assert_eq!(
         hit_test_click(&state, &data, &cfg, &ui, orb2_x, py).0,
-        UiAction::OpenAgentsFromOrb
+        UiAction::BounceAgentOrb
     );
 
     // Empty gap between pill and orb1 (and between orb1 and orb2) MUST pass through (never stadium!)
-    let gap_between_orbs = orb1_x + 20.5;
+    let gap_between_orbs = (orb1_x+orb2_x)*0.5;
+    let native_regions=glint_ui::input_regions(&state,&data,&cfg);
+    assert!(!native_regions.iter().any(|r|r.contains(gap_between_orbs,py)));
+    assert!(!glint_ui::input_regions_with_ui(&state,&data,&cfg,&ui).iter().any(|r|r.contains(gap_between_orbs,py)));
+    assert!(native_regions.iter().any(|r|r.contains(orb1_x,py)));
     assert!(
         !hit_test_point(&state, &data, &cfg, gap_between_orbs, py),
         "independent orbs must not merge into a stadium hit area"
@@ -160,35 +170,56 @@ fn hub_clipboard_and_localsend_controls_hit_test_cleanly() {
     for _ in 0..80 {
         state.tick(0.016);
     }
-    let data = sample_data_with_two_agents();
-    let mut cfg = GlintConfig::default();
+    let mut data = sample_data_with_two_agents();
+    let cfg = GlintConfig::default();
     let mut ui = UiViewState::default();
     let layout = compute_layout(&state, 0);
 
-    // Click first clipboard card in left column -> PasteClip(0) (BrimDeck Ctrl+V auto-paste)
-    let (act_paste, _) =
-        hit_test_click(&state, &data, &cfg, &ui, layout.body.x + 40.0, layout.body.y + 50.0);
-    assert_eq!(act_paste, UiAction::PasteClip(0));
+    // When files are empty and LocalSend is off, right tray collapses to 38px rail
+    assert_eq!(glint_ui::hub_tray_target_width(&state, &data), glint_core::ShelfTier::RAIL_WIDTH);
 
-    // Switch to List layout and verify row hit test still works
-    cfg.clipboard_layout = ClipLayoutKind::List;
-    let (act_list_paste, _) =
+    // Click first clipboard row in left column -> CopyClip(0) (copy only; no synthetic Ctrl+V)
+    let (act_paste, _) =
         hit_test_click(&state, &data, &cfg, &ui, layout.body.x + 40.0, layout.body.y + 44.0);
-    assert_eq!(act_list_paste, UiAction::PasteClip(0));
+    assert_eq!(act_paste, UiAction::CopyClip(0));
+
+    // Clicking the collapsed right rail toggles LocalSend / opens file tray
+    let (act_rail, _) = hit_test_click(
+        &state,
+        &data,
+        &cfg,
+        &ui,
+        layout.body.x + layout.body.w - 16.0,
+        layout.body.y + layout.body.h * 0.5,
+    );
+    assert_eq!(act_rail, UiAction::ToggleLocalSend);
 
     // Open long-text detail and verify Esc closes it cleanly
     ui.clip_detail_idx = Some(0);
     assert!(ui.escape());
     assert_eq!(ui.clip_detail_idx, None);
 
-    // Click LocalSend toggle pill in BrimDeck top toolbar
+    // Click permanent search pill in top toolbar -> FocusHubSearch
+    let (act_search, _) = hit_test_click(
+        &state,
+        &data,
+        &cfg,
+        &ui,
+        layout.hub_search_btn.x + 24.0,
+        layout.hub_search_btn.y + 11.0,
+    );
+    assert_eq!(act_search, UiAction::FocusHubSearch);
+
+    // Enable LocalSend -> tray expands and header LocalSend pill toggles it cleanly
+    data.hub.localsend_active = true;
+    assert!(glint_ui::hub_tray_target_width(&state, &data) >= 170.0);
     let (act_ls, _) = hit_test_click(
         &state,
         &data,
         &cfg,
         &ui,
-        layout.hub_localsend_btn.x + 24.0,
-        layout.hub_localsend_btn.y + 12.0,
+        layout.body.x + layout.body.w - 28.0,
+        layout.body.y + 14.0,
     );
     assert_eq!(act_ls, UiAction::ToggleLocalSend);
 }

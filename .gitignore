@@ -1,7 +1,26 @@
+# Rust build outputs
 /target/
-/artifacts/
 **/*.rs.bk
 *.pdb
+
+# Local preview / audit / runtime artifacts
+/artifacts/
+*.log
+*.tmp
+*.bak
+
+# Local secrets & user runtime configs
+config.json
+shelf.json
+quick_search_index.bin
+*.key
+*.pem
+*.env
+.env*
+
+# IDE & OS metadata
 .vscode/
 .idea/
+.DS_Store
 Thumbs.db
+Desktop.ini

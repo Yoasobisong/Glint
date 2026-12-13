@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Glint — 03-flow">
+<defs>
+  <filter id="shadow" x="-40%" y="-40%" width="180%" height="190%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="23"/></filter>
+  <filter id="soft" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="12"/></filter>
+  <linearGradient id="darkTile" x1="180" y1="70" x2="760" y2="950" gradientUnits="userSpaceOnUse"><stop stop-color="#303339"/><stop offset=".36" stop-color="#161a20"/><stop offset="1" stop-color="#0c111a"/></linearGradient>
+  <linearGradient id="lightTile" x1="240" y1="70" x2="740" y2="950" gradientUnits="userSpaceOnUse"><stop stop-color="#ffffff"/><stop offset=".64" stop-color="#eef2f6"/><stop offset="1" stop-color="#d7e0eb"/></linearGradient>
+  <linearGradient id="tileRim" x1="260" y1="60" x2="800" y2="940" gradientUnits="userSpaceOnUse"><stop stop-color="#ffffff" stop-opacity=".23"/><stop offset=".5" stop-color="#ffffff" stop-opacity=".025"/><stop offset="1" stop-color="#b1cbef" stop-opacity=".09"/></linearGradient>
+  <clipPath id="tileClip"><rect x="56" y="56" width="912" height="912" rx="226"/></clipPath>
+
+  <path id="flow" d="M753 282C792 365 799 460 771 546C728 690 614 778 472 778C346 778 241 680 241 558C241 430 328 329 455 295C515 279 572 280 616 299C645 312 649 346 630 367C615 385 591 391 568 384C521 367 483 373 447 391C382 424 345 484 345 552C345 619 397 676 471 676C574 676 654 611 677 518C701 426 685 350 664 306C652 282 676 255 704 256C727 256 743 262 753 282Z"/>
+  <clipPath id="flowClip"><use xlink:href="#flow"/></clipPath>
+  <linearGradient id="glass" x1="414" y1="284" x2="674" y2="795" gradientUnits="userSpaceOnUse"><stop stop-color="#dffffa"/><stop offset=".24" stop-color="#80d8d2"/><stop offset=".49" stop-color="#389fbe"/><stop offset=".72" stop-color="#4d8dcb"/><stop offset="1" stop-color="#afbbfa"/></linearGradient>
+  <linearGradient id="side" x1="490" y1="298" x2="538" y2="819" gradientUnits="userSpaceOnUse"><stop stop-color="#2b787e"/><stop offset=".56" stop-color="#164961"/><stop offset="1" stop-color="#7f95cb"/></linearGradient>
+  <radialGradient id="shadowFace" cx="712" cy="431" r="228" gradientUnits="userSpaceOnUse"><stop stop-color="#20425f" stop-opacity=".58"/><stop offset=".58" stop-color="#1c6384" stop-opacity=".22"/><stop offset="1" stop-color="#326e85" stop-opacity="0"/></radialGradient>
+  <radialGradient id="shine" cx="401" cy="331" r="278" gradientUnits="userSpaceOnUse"><stop stop-color="#ffffff" stop-opacity=".58"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></radialGradient>
+  <linearGradient id="rim" x1="345" y1="301" x2="691" y2="767" gradientUnits="userSpaceOnUse"><stop stop-color="#f0fff9" stop-opacity=".82"/><stop offset=".51" stop-color="#c4faff" stop-opacity=".17"/><stop offset="1" stop-color="#e6eaff" stop-opacity=".76"/></linearGradient>
+  <linearGradient id="highlight" x1="288" y1="370" x2="605" y2="333" gradientUnits="userSpaceOnUse"><stop stop-color="#ecfffb" stop-opacity="0"/><stop offset=".34" stop-color="#ffffff" stop-opacity=".75"/><stop offset="1" stop-color="#e0fff9" stop-opacity="0"/></linearGradient>
+</defs>
+<rect x="56" y="68" width="912" height="912" rx="226" fill="#051323" opacity=".2" filter="url(#soft)"/>
+<rect x="56" y="56" width="912" height="912" rx="226" fill="url(#darkTile)"/>
+<g clip-path="url(#tileClip)">
+  <use xlink:href="#flow" transform="translate(0 30)" fill="#020b17" opacity=".78" filter="url(#shadow)"/>
+  <use xlink:href="#flow" transform="translate(0 14)" fill="url(#side)"/>
+  <use xlink:href="#flow" fill="url(#glass)"/>
+  <g clip-path="url(#flowClip)">
+    <rect x="218" y="240" width="580" height="560" fill="url(#shadowFace)"/>
+    <rect x="218" y="240" width="580" height="560" fill="url(#shine)"/>
+  </g>
+  <use xlink:href="#flow" fill="none" stroke="url(#rim)" stroke-width="3.5"/>
+  <path d="M295 416C332 360 388 325 458 311C513 299 562 305 599 319" fill="none" stroke="url(#highlight)" stroke-width="6" stroke-linecap="round"/>
+  <path d="M330 697C370 740 418 760 474 760C556 760 625 729 676 671" fill="none" stroke="#d9e9ff" stroke-opacity=".35" stroke-width="4" stroke-linecap="round"/>
+</g>
+<rect x="58" y="58" width="908" height="908" rx="224" fill="none" stroke="url(#tileRim)" stroke-width="2"/>
+</svg>

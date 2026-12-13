@@ -1,15 +1,11 @@
 use glint_core::ThemeKind;
 use windows::Win32::Foundation::{HWND, POINT};
-use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
-    DeleteObject, HDC,
-};
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
-    HICON, ICONINFO, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SetForegroundWindow,
+    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
+    HICON, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SetForegroundWindow,
     TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenu, WM_APP,
 };
 use windows::core::PCWSTR;
@@ -41,11 +37,19 @@ pub struct TrayIcon {
     hwnd: HWND,
     icon: HICON,
     added: bool,
+    locale: String,
+}
+
+fn write_tip(nid: &mut NOTIFYICONDATAW, locale: &str) {
+    let tip = glint_core::locale::label("Glint 浮光 · 液态玻璃灵动岛", locale);
+    nid.szTip.fill(0);
+    let limit = nid.szTip.len() - 1;
+    for (slot, unit) in nid.szTip.iter_mut().take(limit).zip(tip.encode_utf16()) { *slot = unit; }
 }
 
 impl TrayIcon {
-    pub fn new(hwnd: HWND) -> Self {
-        let icon = create_droplet_icon();
+    pub fn new(hwnd: HWND, locale: &str) -> Self {
+        let icon = crate::app_icon::owned_icon(32);
         let mut nid = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
@@ -55,12 +59,33 @@ impl TrayIcon {
             hIcon: icon,
             ..Default::default()
         };
-        let tip: Vec<u16> = "Glint 浮光 · 液态玻璃灵动岛\0".encode_utf16().collect();
-        let len = tip.len().min(nid.szTip.len());
-        nid.szTip[..len].copy_from_slice(&tip[..len]);
+        write_tip(&mut nid, locale);
 
         let added = unsafe { Shell_NotifyIconW(NIM_ADD, &nid).as_bool() };
-        Self { hwnd, icon, added }
+        Self { hwnd, icon, added, locale: locale.into() }
+    }
+
+    pub fn set_locale(&mut self, locale: &str) {
+        if self.locale == locale { return; }
+        self.locale = locale.into();
+        if !self.added { return; }
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.hwnd, uID: 1, uFlags: NIF_TIP, ..Default::default()
+        };
+        write_tip(&mut nid, locale);
+        unsafe { let _ = Shell_NotifyIconW(NIM_MODIFY, &nid); }
+    }
+
+    pub fn set_visible(&mut self, visible: bool) {
+        if visible == self.added { return; }
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.hwnd, uID: 1, uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+            uCallbackMessage: WM_GLINT_TRAY, hIcon: self.icon, ..Default::default()
+        };
+        write_tip(&mut nid, &self.locale);
+        if unsafe { Shell_NotifyIconW(if visible { NIM_ADD } else { NIM_DELETE }, &nid).as_bool() } { self.added = visible; }
     }
 
     pub fn show_context_menu(
@@ -76,7 +101,7 @@ impl TrayIcon {
                 return None;
             };
             let append = |id: u32, label: &str, checked: bool| {
-                let mut wide: Vec<u16> = label.encode_utf16().collect();
+                let mut wide: Vec<u16> = glint_core::locale::label(label, &self.locale).encode_utf16().collect();
                 wide.push(0);
                 let flags = MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED };
                 let _ = AppendMenuW(menu, flags, id as usize, PCWSTR(wide.as_ptr()));
@@ -141,6 +166,21 @@ impl TrayIcon {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tray_tooltip_follows_language_and_keeps_its_terminator() {
+        let mut nid = NOTIFYICONDATAW::default();
+        for (locale, expected) in [("en-US", "Glint · liquid glass island"), ("zh-CN", "Glint 浮光 · 液态玻璃灵动岛")] {
+            write_tip(&mut nid, locale);
+            let len = nid.szTip.iter().position(|c| *c == 0).unwrap();
+            assert_eq!(String::from_utf16_lossy(&nid.szTip[..len]), expected);
+            assert!(nid.szTip[len..].iter().all(|c| *c == 0));
+        }
+    }
+}
+
 impl Drop for TrayIcon {
     fn drop(&mut self) {
         if self.added {
@@ -159,83 +199,5 @@ impl Drop for TrayIcon {
                 let _ = DestroyIcon(self.icon);
             }
         }
-    }
-}
-
-/// Generates a crisp 32x32 ARGB liquid crystal droplet icon with zero external asset files.
-fn create_droplet_icon() -> HICON {
-    const SIZE: i32 = 32;
-    unsafe {
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: SIZE,
-                biHeight: -SIZE,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        let Ok(hbm_color) = CreateDIBSection(HDC::default(), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
-        else {
-            return HICON::default();
-        };
-
-        if !bits.is_null() {
-            let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, (SIZE * SIZE) as usize);
-            let cx = 15.5_f32;
-            let cy = 15.5_f32;
-            let r = 13.0_f32;
-            for y in 0..SIZE {
-                for x in 0..SIZE {
-                    let dx = x as f32 - cx;
-                    let dy = y as f32 - cy;
-                    let dist = (dx * dx + dy * dy).sqrt();
-                    let cov = (r + 0.8 - dist).clamp(0.0, 1.0);
-                    if cov <= 0.001 {
-                        pixels[(y * SIZE + x) as usize] = 0;
-                        continue;
-                    }
-                    let ny = ((y as f32 - (cy - r)) / (2.0 * r)).clamp(0.0, 1.0);
-                    // Smoked obsidian-blue top transitioning into luminous sky-blue crystal bottom
-                    let mut rr = 22.0 + 48.0 * ny;
-                    let mut gg = 34.0 + 148.0 * ny;
-                    let mut bb = 68.0 + 187.0 * ny;
-                    // Specular crescent at upper-left
-                    let sx = (x as f32 - 11.0) / 5.0;
-                    let sy = (y as f32 - 10.0) / 3.5;
-                    let spec = (1.0 - (sx * sx + sy * sy)).clamp(0.0, 1.0).powf(2.0);
-                    rr = (rr + 220.0 * spec).min(255.0);
-                    gg = (gg + 235.0 * spec).min(255.0);
-                    bb = (bb + 255.0 * spec).min(255.0);
-                    // Crisp rim
-                    let rim = ((dist - (r - 1.6)) / 1.6).clamp(0.0, 1.0);
-                    rr = (rr + 90.0 * rim).min(255.0);
-                    gg = (gg + 125.0 * rim).min(255.0);
-                    bb = (bb + 160.0 * rim).min(255.0);
-
-                    let a = (cov * 255.0) as u32;
-                    pixels[(y * SIZE + x) as usize] =
-                        (a << 24) | ((rr as u32) << 16) | ((gg as u32) << 8) | (bb as u32);
-                }
-            }
-        }
-
-        let mask_bits = [0u8; (SIZE * SIZE / 8) as usize];
-        let hbm_mask = CreateBitmap(SIZE, SIZE, 1, 1, Some(mask_bits.as_ptr() as *const _));
-        let info = ICONINFO {
-            fIcon: true.into(),
-            xHotspot: 0,
-            yHotspot: 0,
-            hbmMask: hbm_mask,
-            hbmColor: hbm_color,
-        };
-        let icon = CreateIconIndirect(&info).unwrap_or_default();
-        let _ = DeleteObject(hbm_color);
-        let _ = DeleteObject(hbm_mask);
-        icon
     }
 }

@@ -1,0 +1,2028 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BrimDeck 小助手 · 屏幕唤起 v4（一个角色）</title>
+<style>
+  /* 只用 WPF 能直接画的东西：纯色、圆角矩形、1px 线、线性渐变 + 透明度蒙版、透明度/位移/缩放动画。
+     没有 backdrop-filter、模糊、混合模式。选区外的压暗在 WPF 里是一条带洞的 Path（这里用外扩描边代替）。 */
+  :root {
+    --card:#141416; --card2:#1c1c1f; --card3:#26262b; --edge:#2e2e34; --track:#2b2b30;
+    --ink1:#ffffff; --ink2:#b9b9c0; --ink3:#7f7f88;
+    --a:#5B9BFF; --b:#B294FF; --c:#45D1BD; --warn:#F0B54A; --ok:#4FD08A; --bad:#FF6B5E;
+  }
+  * { box-sizing:border-box; }
+  html,body { margin:0; background:#101114; color:#e8e8ec; font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif; -webkit-font-smoothing:antialiased; }
+  .doc { max-width:1240px; margin:0 auto; padding:28px 20px 80px; }
+  h1 { font-size:22px; margin:0 0 6px; font-weight:600; }
+  h2 { font-size:16px; margin:36px 0 12px; font-weight:600; }
+  p.lead { margin:0 0 18px; color:#a4a4ad; font-size:13.5px; line-height:1.7; max-width:920px; }
+  kbd { font:inherit; font-size:12px; background:#24252b; border:1px solid #393a42; border-radius:5px; padding:1px 6px; color:#e8e8ec; }
+
+  .controls { display:flex; flex-wrap:wrap; gap:8px 18px; align-items:center; margin-bottom:10px; font-size:12.5px; color:#a4a4ad; }
+  .seg { display:inline-flex; background:#1b1c20; border-radius:8px; padding:2px; }
+  .seg button, .chipbtn { all:unset; cursor:pointer; padding:5px 10px; border-radius:6px; font-size:12.5px; color:#b9b9c0; }
+  .seg button.on { background:#33353c; color:#fff; }
+  .chipbtn { background:#1b1c20; border:1px solid #2a2b31; }
+  .chipbtn:hover { border-color:#45618f; color:#fff; }
+  .chipbtn.on { background:#2d3a55; border-color:#45618f; color:#fff; }
+  .chipbtn.pri { background:#2d3a55; border-color:#45618f; color:#fff; }
+  button:focus-visible { outline:2px solid #8ab4ff; outline-offset:1px; }
+
+  .scroller { overflow-x:auto; border-radius:14px; }
+  .stage { position:relative; width:1180px; height:664px; margin:0 auto; overflow:hidden; border-radius:14px; background:linear-gradient(125deg,#32405c 0%,#514a78 48%,#8a6a6a 100%); user-select:none; }
+
+  /* —— 假桌面 —— */
+  .win { position:absolute; border-radius:10px; overflow:hidden; border:1px solid rgba(0,0,0,.35); }
+  .w-bar { height:30px; display:flex; align-items:center; gap:8px; padding:0 12px; font-size:11.5px; }
+  .w-bar i { width:9px; height:9px; border-radius:50%; background:#c9c9cf; margin-left:auto; } .w-bar i + i { margin-left:0; }
+  .browser { left:40px; top:70px; width:640px; height:540px; background:#fbfbfc; color:#1b1b1f; }
+  .browser .w-bar { background:#e9e9ee; color:#55555e; }
+  .browser .url { flex:1; height:20px; border-radius:10px; background:#fff; padding:0 10px; line-height:20px; font-size:11px; color:#777; }
+  .paper { padding:22px 34px; font-family:Georgia,"Times New Roman",serif; }
+  .paper h3 { margin:0 0 4px; font-size:21px; line-height:1.25; }
+  .paper .au { font-size:12px; color:#666; margin-bottom:14px; font-family:"Segoe UI",sans-serif; }
+  .paper h4 { margin:0 0 6px; font-size:12px; letter-spacing:.08em; font-family:"Segoe UI",sans-serif; color:#444; }
+  .paper p { margin:0 0 11px; font-size:14px; line-height:1.62; }
+  #sel.on { background:#b9d2ff; }
+  .eqn { text-align:center; font-size:15px; font-style:italic; margin:0 0 10px; }
+  .fig { display:flex; align-items:flex-end; gap:22px; height:96px; padding:10px 20px 0; border-bottom:1px solid #999; margin:6px 30px 6px; }
+  .fig span { flex:1; display:flex; align-items:flex-end; gap:4px; height:100%; }
+  .fig b { flex:1; background:#7b8fb8; border-radius:2px 2px 0 0; } .fig b + b { background:#c7a56b; }
+  .paper .capn { font-size:12px; color:#555; text-align:center; font-family:"Segoe UI",sans-serif; }
+  .editor { left:710px; top:70px; width:430px; height:196px; background:#1e1f24; color:#c9ccd6; }
+  .editor .w-bar { background:#2a2b31; color:#9a9ca6; } .editor .w-bar i { background:#55565e; }
+  .editor pre { margin:0; padding:10px 16px; font:12px/1.7 "Cascadia Code",Consolas,monospace; white-space:pre; }
+  .editor .k { color:#8fb3ff; } .editor .s { color:#9fd6a6; } .editor .m { color:#6e707a; }
+  .term { left:710px; top:276px; width:430px; height:176px; background:#15161a; color:#c3c6d0; }
+  .term .w-bar { background:#24252a; color:#9a9ca6; } .term .w-bar i { background:#55565e; }
+  .term .tx { padding:8px 14px; font:11.5px/1.6 "Cascadia Code",Consolas,monospace; white-space:pre; }
+  .term .e { color:#ff8f85; } .term .d { color:#6e707a; }
+  .chat { left:710px; top:462px; width:430px; height:156px; background:#f4f5f7; color:#1b1b1f; }
+  .chat .w-bar { background:#e4e6eb; color:#55555e; }
+  .msgs { padding:8px 12px 0; display:flex; flex-direction:column; align-items:flex-start; gap:5px; }
+  .msgs span { background:#fff; border-radius:10px 10px 10px 3px; padding:5px 10px; font-size:12px; line-height:1.5; }
+  .chatin { position:absolute; left:10px; right:10px; bottom:8px; min-height:28px; border-radius:9px; background:#fff; border:1px solid #d5d7de; padding:4px 10px; font-size:12px; line-height:1.5; cursor:text; }
+  .chatin.focus { border-color:#5B9BFF; }
+  .chatin .ph { color:#9a9ca6; } #chatText:not(:empty) ~ .ph { display:none; }
+  .chatin .cr { display:none; width:1px; height:14px; background:#1b1b1f; vertical-align:-2px; margin:0 1px; animation:blink 1s steps(1) infinite; }
+  .chatin.focus .cr { display:inline-block; } @keyframes blink { 50% { opacity:0; } }
+  .taskbar { position:absolute; left:0; right:0; bottom:0; height:38px; background:rgba(20,20,26,.82); display:flex; align-items:center; justify-content:center; gap:10px; }
+  .taskbar i { width:20px; height:20px; border-radius:5px; background:#5a6078; } .taskbar i:nth-child(2){background:#7d6aa8} .taskbar i:nth-child(3){background:#4f8a86} .taskbar i:nth-child(4){background:#a0785a}
+
+  /* —— 灵动岛（收起是一枚悬浮的深色药丸；小助手不占它的位置）—— */
+  .island { position:absolute; left:50%; top:8px; transform:translateX(-50%); z-index:30; }
+  .pill { all:unset; box-sizing:border-box; cursor:pointer; position:relative; display:flex; align-items:center; justify-content:center; gap:8px; width:190px; height:30px; border-radius:15px; background:#000; color:#fff; font-size:12px; overflow:hidden; transition:width .28s cubic-bezier(.2,.9,.3,1.2), opacity .2s, transform .25s; }
+  .pill .eq { display:flex; gap:2px; align-items:flex-end; height:11px; } .pill .eq i { width:2.5px; background:var(--c); border-radius:1px; animation:eq 1s ease-in-out infinite alternate; }
+  .pill .eq i:nth-child(1){height:5px} .pill .eq i:nth-child(2){height:11px;animation-delay:.2s} .pill .eq i:nth-child(3){height:7px;animation-delay:.4s}
+  @keyframes eq { to { height:3px; } }
+  .pill .idle, .pill .live { display:flex; align-items:center; gap:8px; transition:opacity .2s; }
+  .pill .live { position:absolute; opacity:0; }
+  .pill .charge { position:absolute; left:0; top:0; bottom:0; width:0; background:linear-gradient(90deg,var(--a),var(--b)); opacity:.5; }
+  .pill.charging .charge { width:100%; transition:width .34s linear; }
+  .orb { width:12px; height:12px; border-radius:50%; background:linear-gradient(135deg,var(--a),var(--b) 55%,var(--c)); flex:none; }
+  .summoned .pill { width:132px; } .summoned .pill .idle { opacity:0; } .summoned .pill .live { opacity:1; }
+  .busy .orb.pulse { animation:pulse .8s ease-in-out infinite alternate; } @keyframes pulse { to { transform:scale(.6); opacity:.6; } }
+  .paged .pill { opacity:0; transform:scale(.9); pointer-events:none; }
+
+  /* 派出去的任务：一个 → 岛旁一枚圆；多个 → 跑道形。外圈是进度 */
+  .orbs { all:unset; cursor:pointer; position:absolute; left:calc(100% + 6px); top:0; height:30px; border-radius:15px; background:#000; display:flex; align-items:center; gap:2px; padding:0 2px; transform:scale(0); transform-origin:left center; transition:transform .3s cubic-bezier(.2,.9,.3,1.3), opacity .2s; }
+  .orbs.has { transform:scale(1); } .paged .orbs { opacity:0; pointer-events:none; }
+  .tk { position:relative; width:26px; height:26px; display:grid; place-items:center; font-size:10px; font-weight:700; color:#fff; flex:none; }
+  .tk svg { position:absolute; inset:0; transform:rotate(-90deg); } .tk circle { fill:none; stroke-width:2.5; } .tk .tr { stroke:var(--track); } .tk .pr { stroke:var(--a); stroke-linecap:round; transition:stroke-dashoffset .5s, stroke .2s; }
+  .tk.ask .pr { stroke:var(--warn); } .tk.done .pr { stroke:var(--ok); }
+  .tk.ask::after { content:''; position:absolute; right:1px; top:1px; width:7px; height:7px; border-radius:50%; background:var(--warn); border:1.5px solid #000; }
+  .orbs .more { font-size:10.5px; color:var(--ink2); padding:0 7px 0 3px; }
+
+  /* —— 屏幕层 —— */
+  .ov { position:absolute; inset:0; z-index:20; pointer-events:none; }
+  .summoned .ov { pointer-events:auto; cursor:crosshair; }
+  .shade { position:absolute; inset:0; background:#000; opacity:0; transition:opacity .3s; }
+  .summoned .shade { opacity:.16; } .summoned.region .shade { opacity:0; }
+  .g { position:absolute; opacity:0; pointer-events:none; }
+  .g.t, .g.b { left:0; right:0; height:64px; background:linear-gradient(90deg,var(--a),var(--b),var(--c),var(--a)); }
+  .g.l, .g.r { top:0; bottom:0; width:64px; background:linear-gradient(180deg,var(--a),var(--c),var(--b)); }
+  .g.t { top:0; -webkit-mask-image:linear-gradient(to bottom,#000,transparent); mask-image:linear-gradient(to bottom,#000,transparent); }
+  .g.b { bottom:0; -webkit-mask-image:linear-gradient(to top,#000,transparent); mask-image:linear-gradient(to top,#000,transparent); }
+  .g.l { left:0; -webkit-mask-image:linear-gradient(to right,#000,transparent); mask-image:linear-gradient(to right,#000,transparent); }
+  .g.r { right:0; -webkit-mask-image:linear-gradient(to left,#000,transparent); mask-image:linear-gradient(to left,#000,transparent); }
+  .summoned .g { animation:gin .6s ease-out forwards, breath 3s .6s ease-in-out infinite alternate; }
+  .summoned.busy .g { animation:gin .6s ease-out forwards, breath .9s .6s ease-in-out infinite alternate; }
+  @keyframes gin { 0%{opacity:0} 30%{opacity:.95} 100%{opacity:.5} } @keyframes breath { from{opacity:.5} to{opacity:.22} }
+  .glow-top .g.b, .glow-top .g.l, .glow-top .g.r, .glow-none .g { display:none; }
+
+  .frame { position:absolute; display:none; border:1.5px solid #fff; border-radius:6px; box-shadow:0 0 0 2000px rgba(0,0,0,.36); pointer-events:none; transition:left .45s, top .45s, width .45s, height .45s; }
+  .frame.drag { transition:none; }
+  .frame .sz { position:absolute; left:0; top:-22px; font-size:11px; background:var(--card); color:var(--ink2); padding:1px 7px; border-radius:5px; white-space:nowrap; }
+  .trans { position:absolute; display:none; border-radius:5px; padding:8px 12px; font-size:13.5px; line-height:1.65; overflow:hidden; pointer-events:none; transition:opacity .2s; }
+  .trans.light { background:#fbfbfc; color:#1b1b1f; } .trans.dark { background:#1e1f24; color:#dfe1ea; }
+
+  .plate { position:absolute; background:var(--card); border:1px solid var(--edge); color:var(--ink1); cursor:default; }
+  .selbar { display:none; border-radius:12px; padding:4px; gap:2px; white-space:nowrap; }
+  .selbar.show { display:flex; animation:pop .18s ease-out; }
+  @keyframes pop { from { opacity:0; transform:translateY(-6px) scale(.97); } }
+  .act { all:unset; cursor:pointer; padding:5px 11px; border-radius:8px; font-size:12.5px; color:var(--ink2); white-space:nowrap; }
+  .act:hover { background:var(--card3); color:var(--ink1); } .act.on { background:var(--card3); color:var(--ink1); }
+  .act.x { padding:5px 8px; color:var(--ink3); }
+
+  /* 指令条：从岛下面落下来，一个框，不分模式 */
+  .bar { left:50%; top:48px; width:540px; margin-left:-270px; border-radius:18px; padding:8px; opacity:0; transform:translateY(-14px) scale(.96); transform-origin:top center; transition:opacity .22s, transform .3s cubic-bezier(.2,.9,.3,1.15); pointer-events:none; }
+  .summoned .bar { opacity:1; transform:none; pointer-events:auto; }
+  .b-row { display:flex; align-items:center; gap:8px; height:36px; padding:0 4px 0 8px; }
+  .b-row .orb { width:16px; height:16px; }
+  .ctx { display:none; align-items:center; gap:5px; height:24px; padding:0 4px 0 9px; border-radius:12px; background:var(--card3); font-size:11.5px; color:var(--ink2); white-space:nowrap; flex:none; }
+  .ctx.show { display:flex; } .ctx button { all:unset; cursor:pointer; width:16px; height:16px; border-radius:50%; display:grid; place-items:center; color:var(--ink3); } .ctx button:hover { background:var(--card); color:#fff; }
+  .bar input { all:unset; flex:1; min-width:0; font-size:14px; color:var(--ink1); cursor:text; } .bar input::placeholder { color:var(--ink3); }
+  .model { font-size:11px; color:var(--ink3); white-space:nowrap; }
+  .send { all:unset; cursor:pointer; width:28px; height:28px; border-radius:50%; background:var(--card3); display:grid; place-items:center; color:var(--ink2); font-size:14px; flex:none; }
+  .send.go { background:var(--a); color:#06122a; }
+  .b-chips { display:flex; align-items:center; gap:2px; padding:4px 2px 0; border-top:1px solid var(--edge); margin-top:6px; }
+  .b-chips .hint { font-size:11.5px; color:var(--ink3); padding:0 8px; margin-right:auto; flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .act.agent.suggest { color:var(--ink1); background:#243352; }
+  .act i { font-style:normal; color:var(--ink3); font-size:11px; margin-left:4px; }
+  .agentrow { display:none; flex-wrap:wrap; align-items:center; gap:6px 10px; padding:8px 6px 2px; font-size:11.5px; color:var(--ink3); }
+  .agentrow.show { display:flex; }
+  .pick { display:inline-flex; background:var(--track); border-radius:8px; padding:2px; }
+  .pick button { all:unset; cursor:pointer; padding:3px 9px; border-radius:6px; color:var(--ink2); font-size:11.5px; white-space:nowrap; } .pick button.on { background:var(--card); color:var(--ink1); }
+  .dispatch { all:unset; cursor:pointer; margin-left:auto; padding:5px 13px; border-radius:8px; background:var(--a); color:#06122a; font-size:12px; font-weight:600; }
+
+  /* 回答卡：出现在选区旁；默认不保存 */
+  .card { display:none; width:350px; border-radius:16px; flex-direction:column; max-height:370px; }
+  .card.show { display:flex; animation:pop .2s ease-out; }
+  .c-head { display:flex; align-items:center; gap:8px; padding:10px 8px 6px 14px; font-size:11.5px; color:var(--ink3); white-space:nowrap; flex:none; }
+  .c-head b { color:var(--ink1); font-size:12.5px; font-weight:600; } .c-head span { overflow:hidden; text-overflow:ellipsis; flex:1; min-width:0; }
+  .c-body { padding:0 14px 6px; overflow:hidden; display:flex; flex-direction:column; justify-content:flex-end; gap:8px; min-height:40px; flex:1; }
+  .turn-q { align-self:flex-end; max-width:86%; background:var(--card3); border-radius:12px 12px 3px 12px; padding:5px 10px; font-size:12.5px; color:var(--ink1); flex:none; }
+  .turn-a { font-size:13px; line-height:1.68; color:#e3e3e8; white-space:pre-wrap; flex:none; }
+  .turn-a.wait::after { content:'▍'; color:var(--a); animation:pulse .5s infinite alternate; }
+  .c-foot { display:flex; align-items:center; gap:2px; padding:4px 6px 6px; border-top:1px solid var(--edge); flex:none; }
+  .c-foot .note { margin-left:auto; font-size:11px; color:var(--ink3); padding-right:8px; white-space:nowrap; }
+  .tbar { display:none; border-radius:12px; padding:4px; gap:2px; } .tbar.show { display:flex; animation:pop .18s ease-out; }
+
+  /* 拖动、收起、钉住、透视 */
+  .grip { color:var(--ink3); font-size:12px; cursor:grab; flex:none; letter-spacing:-2px; padding-right:2px; }
+  .c-head, .bar .b-row { cursor:grab; } .dragging, .dragging * { cursor:grabbing !important; }
+  .bar { transition:opacity .22s, transform .3s cubic-bezier(.2,.9,.3,1.15), top .3s; }
+  .mini .c-body, .mini .c-foot, .mini .n-body { display:none; }
+  .card.mini { width:230px; }
+  .c-head .grip { flex:none; overflow:visible; }
+  .dragging .bar, .dragging .card { transition:none !important; }
+  .pinned { z-index:22; width:300px; border-radius:14px; animation:pop .2s ease-out; }
+  .pinned.mini { width:190px; }
+  .n-body { padding:0 14px 12px; font-size:12.5px; line-height:1.65; color:#e3e3e8; white-space:pre-wrap; max-height:210px; overflow:hidden; }
+  .peek .plate:not(.bar), .summoned.peek .bar, .peek .trans, .peek .kept { opacity:.07 !important; transition:opacity .12s; }
+  .peek .frame { box-shadow:none; }
+
+  /* —— v2 —— */
+  /* 按内容换按钮 */
+  .kindtag { font-size:11px; color:var(--ink3); padding:0 6px 0 8px; align-self:center; white-space:nowrap; }
+  .sep { width:1px; background:var(--edge); margin:4px 3px; align-self:stretch; flex:none; }
+  .act.first { background:#243352; color:#fff; }
+  .act.pri { background:var(--a); color:#06122a; font-weight:600; } .act.pri:hover { background:#7db0ff; color:#06122a; }
+  /* 多块上下文 */
+  .ctxs { display:flex; gap:4px; flex:none; max-width:280px; overflow:hidden; } .ctxs:empty { display:none; }
+  .ctx > span { max-width:96px; overflow:hidden; text-overflow:ellipsis; }
+  .bar.crowd .model { display:none; }
+  .bar.drop { border-color:var(--a); }
+  .kept { position:absolute; border:1.5px dashed #fff; border-radius:6px; background:rgba(255,255,255,.10); pointer-events:none; }
+  .kept span { position:absolute; left:0; top:-22px; font-size:11px; background:var(--card); color:var(--ink1); padding:1px 7px; border-radius:5px; white-space:nowrap; }
+  .menu { display:none; left:6px; top:calc(100% + 6px); border-radius:12px; padding:4px; flex-direction:column; min-width:250px; }
+  .menu.show { display:flex; animation:pop .16s ease-out; }
+  .menu .act { display:flex; justify-content:space-between; gap:18px; }
+  .ghost { z-index:41; padding:6px 11px; border-radius:9px; font-size:12px; pointer-events:none; transition:left .6s cubic-bezier(.3,0,.2,1), top .6s cubic-bezier(.3,0,.2,1); }
+  /* 盯着 */
+  .wbar { display:none; border-radius:12px; padding:4px 4px 4px 2px; gap:6px; align-items:center; white-space:nowrap; }
+  .wbar.show { display:flex; animation:pop .18s ease-out; }
+  .wbar input { all:unset; width:60px; height:24px; padding:0 8px; border-radius:7px; background:var(--track); font-size:12px; color:var(--ink1); cursor:text; }
+  .wbar .dispatch { margin-left:2px; }
+  .wmark { position:absolute; z-index:19; border:1px dashed rgba(255,255,255,.6); border-radius:6px; pointer-events:none; }
+  .wmark span { position:absolute; right:0; top:-19px; font-size:10.5px; background:rgba(0,0,0,.74); color:#fff; padding:1px 7px; border-radius:5px; white-space:nowrap; }
+  .wmark span::before { content:''; display:inline-block; width:6px; height:6px; border-radius:50%; background:var(--a); margin-right:5px; animation:pulse .8s infinite alternate; }
+  .toast { position:absolute; z-index:31; top:8px; height:30px; border-radius:15px; background:#000; color:#fff; display:none; align-items:center; gap:8px; padding:0 4px 0 12px; font-size:12px; white-space:nowrap; transform-origin:left center; }
+  .toast.show { display:flex; animation:tin .28s cubic-bezier(.2,.9,.3,1.2); } .paged .toast.show { display:none; }
+  @keyframes tin { from { opacity:0; transform:scaleX(.3); } }
+  .toast i { width:8px; height:8px; border-radius:50%; background:var(--ok); flex:none; }
+  .toast b { font-weight:600; } .toast span { color:var(--ink2); max-width:210px; overflow:hidden; text-overflow:ellipsis; }
+  .toast button { all:unset; cursor:pointer; padding:3px 9px; border-radius:11px; background:var(--card3); color:var(--ink1); font-size:11.5px; }
+  .flashbox { position:absolute; z-index:25; border:2px solid var(--ok); border-radius:7px; pointer-events:none; animation:flash 1.6s ease-out forwards; }
+  @keyframes flash { 0% { opacity:0; transform:scale(1.12); } 15% { opacity:1; transform:none; } 70% { opacity:1; } 100% { opacity:0; } }
+  /* 写到光标处 / 帮我回 */
+  .opt { all:unset; box-sizing:border-box; cursor:pointer; display:block; width:100%; padding:7px 10px; border-radius:10px; background:var(--card2); font-size:12.5px; line-height:1.5; color:#e3e3e8; flex:none; }
+  .opt:hover { background:var(--card3); }
+  .opt b { font-size:11px; color:var(--a); font-weight:600; margin-right:8px; }
+  .opt em { display:block; font-style:normal; font-size:11px; color:var(--ink3); }
+  /* 双击直达：不出指令条 */
+  .summoned.direct .bar, .summoned.direct.peek .bar { opacity:0 !important; transform:translateY(-14px) scale(.96); pointer-events:none; }
+  .dhint { display:none; left:50%; top:48px; width:420px; margin-left:-210px; text-align:center; padding:6px 0; border-radius:14px; font-size:12px; color:var(--ink2); pointer-events:none; }
+  .summoned.direct .dhint { display:block; } .summoned.direct.region .dhint { display:none; }
+
+  /* —— v3：一张嘴 —— */
+  /* 说话时：那行字就是字幕，左边的圆点换成声波；音乐律动条变淡变慢 = 音乐被压低 */
+  .toast button { flex:none; }
+  .toast .wave { display:none; gap:2px; align-items:center; height:12px; flex:none; font-style:normal; }
+  .toast.speaking .wave { display:flex; } .toast.speaking > i { display:none; }
+  .toast .wave u { width:2.5px; height:4px; border-radius:1px; background:var(--a); text-decoration:none; animation:wv .45s ease-in-out infinite alternate; }
+  .toast .wave u:nth-child(2) { animation-delay:.12s; } .toast .wave u:nth-child(3) { animation-delay:.24s; } .toast .wave u:nth-child(4) { animation-delay:.06s; }
+  @keyframes wv { to { height:12px; } }
+  .toast.ask > i { background:var(--warn); } .toast.say > i { background:var(--a); }
+  .toast.say b { font-weight:500; }
+  .toast button.yes { background:var(--a); color:#06122a; font-weight:600; }
+  .toast.long { height:auto; min-height:30px; max-width:400px; white-space:normal; line-height:1.5; padding:6px 6px 6px 12px; }
+  .speaking .pill .eq i { opacity:.35; animation-duration:2.4s; }
+  .heldn { position:absolute; right:-4px; top:-4px; min-width:14px; height:14px; border-radius:7px; background:var(--card3); border:1.5px solid #000; color:var(--ink1); font-size:9px; font-weight:700; display:grid; place-items:center; padding:0 2px; }
+  /* 不在 / 不方便 */
+  .awayveil { position:absolute; inset:0; z-index:28; background:rgba(8,9,12,.86); display:none; place-items:center; text-align:center; color:var(--ink2); font-size:14px; line-height:2; }
+  .awayveil small { display:block; font-size:12px; color:var(--ink3); }
+  .away .awayveil { display:grid; }
+  .busytag { position:absolute; left:12px; top:10px; z-index:31; display:none; align-items:center; gap:6px; height:24px; padding:0 10px; border-radius:12px; background:rgba(0,0,0,.72); color:#fff; font-size:11.5px; }
+  .busytag::before { content:''; width:7px; height:7px; border-radius:50%; background:var(--bad); }
+  .busyctx .busytag { display:flex; }
+  /* 嘴的记录：每句话说没说、为什么 */
+  .vlog { width:1180px; max-width:100%; margin:10px auto 0; background:#16171b; border:1px solid #26272c; border-radius:12px; padding:9px 14px 10px; }
+  .vlog h3 { margin:0 0 4px; font-size:12px; font-weight:500; color:#8d8d97; }
+  .vrow { display:flex; gap:12px; align-items:baseline; padding:3px 0; font-size:12.5px; color:#8d8d97; }
+  .vrow .vs { flex:none; width:44px; font-size:11.5px; }
+  .vrow .vt { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .vrow .vw { flex:none; font-size:11.5px; }
+  .vrow.said { color:#e8e8ec; } .vrow.said .vs { color:var(--ok); } .vrow.held .vs { color:var(--warn); } .vrow.cut .vs { color:var(--bad); }
+  .vempty { font-size:12.5px; color:#6e707a; padding:3px 0; }
+
+  /* —— v4：一个角色 —— */
+  /* 岛旁常驻的一张小脸：一个圆 + 两只眼睛。颜色跟角色走；说话时点头，夜里眯眼，安静时变淡 */
+  .face { all:unset; box-sizing:border-box; cursor:pointer; position:absolute; left:calc(100% + 6px); top:0; width:30px; height:30px; border-radius:15px; background:#000; display:grid; place-items:center; transition:opacity .2s; }
+  .face .fc { width:22px; height:22px; border-radius:50%; background:var(--who); display:flex; align-items:center; justify-content:center; gap:4px; transition:background .3s, opacity .3s, transform .12s; }
+  .face .fc i { width:3px; height:6px; border-radius:1.5px; background:#0b0b0d; transition:height .15s, width .15s, transform .15s; }
+  .face:hover .fc { transform:scale(1.08); } .face:active .fc { transform:scale(.84); }
+  .face.talk .fc { animation:nod .3s ease-in-out infinite alternate; } @keyframes nod { to { transform:translateY(-2px) scale(1.06); } }
+  .face.sleepy .fc i, .face.focus .fc i { height:1.5px; width:5px; }
+  .face.sleepy .fc { opacity:.62; } .face.mute .fc { opacity:.3; }
+  .face.mad .fc i { height:3px; width:5px; transform:rotate(20deg); } .face.mad .fc i + i { transform:rotate(-20deg); }
+  .paged .face { opacity:0; pointer-events:none; }
+  .orbs { left:calc(100% + 42px); }
+  .toast b.q { color:var(--who); font-weight:600; } .toast .wave u { background:var(--who); }
+  .toast span { max-width:260px; } .toast.bad > i { background:var(--bad); }
+  p.lead code, ul.notes code { font-size:12px; color:#bcd0ff; }
+  /* 角色卡、对比、台词本（产品里是设置页的一部分） */
+  .who { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; max-width:1180px; }
+  .wcard { all:unset; box-sizing:border-box; cursor:pointer; display:block; background:#16171b; border:1px solid #26272c; border-radius:12px; padding:12px 14px; }
+  .wcard:hover { border-color:#3a3b43; } .wcard.on { border-color:var(--k); background:#1c1d22; }
+  .wcard span { display:block; }
+  .wcard .wn { display:flex; align-items:center; gap:8px; font-size:14px; font-weight:600; color:#fff; }
+  .wcard .wn i { width:14px; height:14px; border-radius:50%; background:var(--k); flex:none; }
+  .wcard .wn em { font-style:normal; font-weight:400; font-size:11.5px; color:#7f7f88; margin-left:auto; }
+  .wcard .wt { font-size:12.5px; color:#b9b9c0; margin-top:6px; line-height:1.6; }
+  .wcard .wm { font-size:11.5px; color:#7f7f88; margin-top:6px; line-height:1.6; }
+  h3.sub { font-size:13px; font-weight:500; color:#a4a4ad; margin:22px 0 8px; }
+  .ln { all:unset; cursor:pointer; display:inline-block; padding:3px 9px; border-radius:8px; background:#1b1c20; border:1px solid #2a2b31; font-size:12.5px; line-height:1.5; color:#d6d6dc; }
+  .ln:hover, .ln.playing { border-color:var(--k); color:#fff; } .ln.playing { background:#24252b; }
+  .ln.off { opacity:.38; text-decoration:line-through; }
+  .ln.raw::after { content:' · 未配音'; color:var(--warn); font-size:11px; }
+  .bookhead { margin:26px 0 6px; } .bookhead > b { color:#fff; font-size:13px; font-weight:600; }
+  .book { max-width:1180px; background:#16171b; border:1px solid #26272c; border-radius:12px; padding:4px 14px; }
+  .brow { display:flex; gap:12px; padding:7px 0; border-bottom:1px solid #212227; align-items:baseline; } .brow:last-child { border-bottom:0; }
+  .brow .be { flex:none; width:220px; font-size:12.5px; color:#b9b9c0; } .brow .be em { font-style:normal; font-size:11px; color:#7f7f88; margin-left:8px; }
+  .brow .bl { flex:1; min-width:0; display:flex; flex-wrap:wrap; gap:5px 8px; align-items:center; }
+  .lw { display:inline-flex; align-items:center; }
+  .lx { all:unset; cursor:pointer; font-size:10px; color:#55565e; padding:2px 5px; } .lx:hover { color:#fff; }
+  .lin { all:unset; width:110px; font-size:12px; color:#e8e8ec; padding:3px 8px; border-radius:8px; border:1px dashed #33343b; cursor:text; } .lin::placeholder { color:#55565e; } .lin:focus { border-color:var(--k); width:190px; }
+
+  .fly { position:absolute; z-index:40; border-radius:18px; background:var(--card); border:1px solid var(--edge); pointer-events:none; display:none; transition:left .45s cubic-bezier(.5,0,.3,1), top .45s cubic-bezier(.5,0,.3,1), width .45s, height .45s, border-radius .45s, opacity .45s; }
+
+  /* —— 岛内小助手页：只看，不在这里对话 —— */
+  .ipage { position:absolute; left:50%; top:8px; width:600px; margin-left:-300px; height:318px; border-radius:24px; background:#000; z-index:29; color:var(--ink1); padding:12px 16px 14px; display:flex; flex-direction:column; opacity:0; transform:scale(.5,.2); transform-origin:top center; transition:opacity .2s, transform .32s cubic-bezier(.2,.9,.3,1.1); pointer-events:none; }
+  .paged .ipage { opacity:1; transform:none; pointer-events:auto; }
+  .ip-head { display:flex; align-items:center; gap:10px; height:30px; flex:none; }
+  .ip-head .orb { width:14px; height:14px; } .ip-head b { font-size:13px; font-weight:600; }
+  .tabs { display:flex; gap:2px; background:var(--card); border-radius:9px; padding:2px; margin-left:8px; }
+  .tabs button { all:unset; cursor:pointer; padding:3px 11px; border-radius:7px; font-size:12px; color:var(--ink2); } .tabs button.on { background:var(--card3); color:var(--ink1); }
+  .tabs em { font-style:normal; color:var(--ink3); margin-left:4px; font-size:11px; }
+  .ip-ask { all:unset; cursor:pointer; margin-left:auto; font-size:11.5px; color:var(--ink2); padding:4px 10px; border-radius:8px; background:var(--card); } .ip-ask:hover { background:var(--card3); color:#fff; }
+  .ip-list { flex:1; min-height:0; overflow:hidden; display:flex; flex-direction:column; gap:6px; margin-top:10px; }
+  .row { display:flex; align-items:center; gap:10px; background:var(--card); border-radius:12px; padding:8px 10px 8px 12px; flex:none; }
+  .row .tk { width:30px; height:30px; } .row .mid { flex:1; min-width:0; }
+  .row .tt { font-size:13px; color:var(--ink1); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .row .st { font-size:11.5px; color:var(--ink3); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:1px; }
+  .row .st.w { color:var(--warn); }
+  .row .rb { all:unset; cursor:pointer; padding:4px 10px; border-radius:8px; font-size:11.5px; color:var(--ink2); background:var(--card3); white-space:nowrap; } .row .rb:hover { color:#fff; }
+  .row .rb.yes { background:var(--a); color:#06122a; font-weight:600; }
+  .row .kind { width:30px; height:30px; border-radius:9px; background:var(--card3); display:grid; place-items:center; font-size:12px; color:var(--ink2); flex:none; }
+  .empty { margin:auto; text-align:center; font-size:12.5px; color:var(--ink3); line-height:1.8; }
+  .daysum { font-size:11.5px; color:var(--ink3); padding:0 4px 2px; flex:none; }
+
+  table { border-collapse:collapse; font-size:12.5px; width:100%; max-width:1000px; }
+  th, td { text-align:left; padding:7px 12px 7px 0; border-bottom:1px solid #26272c; vertical-align:top; line-height:1.6; }
+  th { color:#8d8d97; font-weight:500; } td code { font-size:12px; color:#bcd0ff; }
+  ul.notes { margin:0; padding-left:20px; font-size:13px; line-height:1.85; color:#c9c9d0; max-width:940px; } ul.notes b { color:#fff; font-weight:600; }
+</style>
+</head>
+<body>
+<div class="doc">
+  <h1>小助手 · 屏幕唤起 v4 · 一个角色</h1>
+  <p class="lead">v3 让声音去<b>传消息</b>（“对比表那件事停下了，想装一个库，等你点头”）。消息一声提示音就能顶替，讲稿又太长，所以鸡肋。
+  <b>v4 把声音交给一个角色：嘴里只说反应，内容留在那行字上。</b>它说“又来要权限了，你看一眼”，字上写“对比表 · 等你确认”。每句只有几个字，像朋友随口一句；同一件事换个性格说出来就不一样，这是提示音替不了的。
+  岛旁多了一张常驻的小脸：能戳，能回你一句，岛已经知道的事（Agent、额度、电量、歌）它会有反应。<b>v4 新加的是 ⑯–⑳</b>；v3 的 ⑪–⑬ 留着，换成了角色的话；⑭ 听要点、⑮ 多陪两句拿掉了。
+  <b>这一页的声音是真的</b>：四个角色的 296 句台词已经用 BreezeBlue 的四个音色配好音（损友＝叶修2，搭子＝大肥鱼（机灵版），管家＝墨香少女，猫＝大肥鱼（迷糊版）），放在旁边的 <code>assistant-summon-v4-voice</code> 文件夹里（这个文件夹要和本页放在一起）。舞台下面的“角色卡”里，每一句都能点了听。</p>
+
+  <div class="controls">
+    <span>演示</span>
+    <button class="chipbtn" data-scn="1">① 框选翻译</button>
+    <button class="chipbtn" data-scn="2">② 解析选中内容</button>
+    <button class="chipbtn" data-scn="3">③ 临时对话</button>
+    <button class="chipbtn" data-scn="4">④ 派给 Agent</button>
+    <button class="chipbtn" data-scn="5">⑤ 拖走 / 钉住</button>
+    <button class="chipbtn" data-scn="6">⑥ 按内容换按钮</button>
+    <button class="chipbtn" data-scn="7">⑦ 帮我盯着</button>
+    <button class="chipbtn" data-scn="8">⑧ 帮我回</button>
+    <button class="chipbtn" data-scn="9">⑨ 一次问两块</button>
+    <button class="chipbtn" data-scn="10">⑩ 双击直达</button>
+    <button class="chipbtn" id="resetBtn">复位</button>
+  </div>
+  <div class="controls">
+    <span>v4 · 角色</span>
+    <button class="chipbtn pri" data-scn="16">⑯ 换个性格</button>
+    <button class="chipbtn pri" data-scn="17">⑰ 戳它</button>
+    <button class="chipbtn pri" data-scn="18">⑱ 说一句回一句</button>
+    <button class="chipbtn pri" data-scn="19">⑲ 岛上的事它有反应</button>
+    <button class="chipbtn pri" data-scn="20">⑳ 专注一会儿</button>
+    <span>v3 留下的</span>
+    <button class="chipbtn" data-scn="11">⑪ 卡住了叫你</button>
+    <button class="chipbtn" data-scn="12">⑫ 不方便先攒着</button>
+    <button class="chipbtn" data-scn="13">⑬ 回来说一句</button>
+  </div>
+  <div class="controls">
+    <span>角色</span><span class="seg" id="whoSeg"></span>
+    <span>话量</span><span class="seg" data-opt="talk"><button data-v="0">不出声</button><button data-v="1">只说要紧的</button><button data-v="2">有事都说</button><button class="on" data-v="3">话多</button></span>
+    <span>语速</span><span class="seg" data-opt="rate"><button data-v="0.9">慢</button><button class="on" data-v="1">正常</button><button data-v="1.15">快</button></span>
+    <button class="chipbtn on" id="soundBtn">原型出声：开</button>
+  </div>
+  <div class="controls">
+    <span>让它有事可反应</span>
+    <button class="chipbtn" data-sim="fail">任务出错停了</button>
+    <button class="chipbtn" data-sim="same_error">同一个报错第三次</button>
+    <button class="chipbtn" data-sim="streak">连着三次都过了</button>
+    <button class="chipbtn" data-sim="quota_low">额度剩一成</button>
+    <button class="chipbtn" data-sim="quota_back">额度回来了</button>
+    <button class="chipbtn" data-sim="battery">鼠标快没电</button>
+    <button class="chipbtn" data-sim="phones">戴上耳机</button>
+    <button class="chipbtn" data-sim="file_in">手机传来文件</button>
+    <button class="chipbtn" data-sim="cpu_hot">风扇狂转</button>
+    <button class="chipbtn" data-sim="music_loop">同一首第五遍</button>
+    <button class="chipbtn" data-sim="music_new">换了首歌</button>
+    <button class="chipbtn" data-sim="sit">两小时没动</button>
+    <button class="chipbtn" data-sim="morning">开工</button>
+    <button class="chipbtn" data-sim="off">收工</button>
+  </div>
+  <div class="controls">
+    <span>它的处境</span>
+    <button class="chipbtn" id="lateBtn">模拟：凌晨一点</button>
+    <button class="chipbtn" id="focusBtn">模拟：专注 25 分钟</button>
+    <button class="chipbtn" id="busyBtn">模拟：正在开会 / 全屏</button>
+    <button class="chipbtn" id="awayBtn">模拟：离开一会儿</button>
+    <button class="chipbtn" id="spkBtn">外放时不说闲话：关</button>
+  </div>
+  <div class="controls">
+    <button class="chipbtn pri" id="summonBtn">唤起 / 收起（Alt+Q）</button>
+    <button class="chipbtn" id="directBtn">直达（双击 Alt+Q）</button>
+    <button class="chipbtn" id="selBtn">模拟：先选中一句文字</button>
+    <button class="chipbtn" id="caretBtn">模拟：光标在聊天输入框</button>
+    <button class="chipbtn" id="dropBtn">模拟：拖 PDF 到指令条</button>
+    <button class="chipbtn" id="finBtn">模拟：让训练跑完</button>
+    <span>回答位置</span><span class="seg" data-opt="pos"><button class="on" data-v="near">选区旁</button><button data-v="top">岛下方</button></span>
+    <span>屏幕动效</span><span class="seg" data-opt="glow"><button class="on" data-v="full">四边光晕</button><button data-v="top">只亮顶部</button><button data-v="none">无</button></span>
+    <span>唤起</span><span class="seg" data-opt="hold"><button class="on" data-v="tap">单击</button><button data-v="hold">长按</button></span>
+  </div>
+
+  <div class="scroller">
+  <div class="stage glow-full" id="stage">
+    <div class="win browser" id="browser">
+      <div class="w-bar"><span class="url">arxiv.example/abs/2611.04218</span><i></i><i></i><i></i></div>
+      <div class="paper">
+        <h3 id="title">Sparse Routing for Long-Context Retrieval</h3>
+        <div class="au">L. Ortega, M. Tanaka, R. Whitfield · preprint</div>
+        <h4>ABSTRACT</h4>
+        <p id="p1">Retrieval over long documents is usually limited by how much context a model can read at once. We study a routing step that picks a small set of passages before any generation happens.</p>
+        <p id="p2"><span id="sel">Our method scores each passage with a lightweight encoder and keeps only the top few, which cuts the reading cost by 71% while losing less than one point of answer accuracy.</span> We also show that the routing step transfers across domains without retraining.</p>
+        <div class="eqn" id="eq">s(q, p) = σ( E(q)<sup>⊤</sup> E(p) )</div>
+        <div id="figbox"><div class="fig"><span><b style="height:92%"></b><b style="height:30%"></b></span><span><b style="height:78%"></b><b style="height:26%"></b></span><span><b style="height:85%"></b><b style="height:22%"></b></span></div>
+        <div class="capn">Figure 2. Reading cost before and after routing on three benchmarks.</div></div>
+      </div>
+    </div>
+    <div class="win editor" id="editor">
+      <div class="w-bar">router.py — papers<i></i><i></i><i></i></div>
+<pre id="code"><span class="m"># keep only the passages worth reading</span>
+<span class="k">def</span> route(passages, query, k=<span class="s">4</span>):
+    scores = encoder.score(query, passages)
+    order = scores.argsort()[::-<span class="s">1</span>]
+    <span class="k">return</span> [passages[i] <span class="k">for</span> i <span class="k">in</span> order[:k]]
+
+<span class="m"># TODO: batch the encoder calls</span></pre>
+    </div>
+    <div class="win term" id="term">
+      <div class="w-bar">PowerShell — papers<i></i><i></i><i></i></div>
+      <div class="tx"><div class="d">PS D:\papers&gt; python eval.py</div><div class="e" id="err">Traceback (most recent call last):
+  File "eval.py", line 12, in &lt;module&gt;
+ModuleNotFoundError: No module named 'faiss'</div><div class="d">PS D:\papers&gt; python train.py --cfg sparse.yaml</div><div id="prog"><div id="tl1"></div><div id="tl2"></div></div></div>
+    </div>
+    <div class="win chat" id="chat">
+      <div class="w-bar">Mara Lindqvist — 聊天<i></i><i></i><i></i></div>
+      <div class="msgs" id="msgs"><span>Hi! Could you send me the Section 3 draft by Friday?</span><span>The reviewers also want the ablation table.</span></div>
+      <div class="chatin" id="chatIn" title="点一下：把光标放在这里"><span id="chatText"></span><span class="cr"></span><span class="ph">输入消息…</span></div>
+    </div>
+    <div class="taskbar"><i></i><i></i><i></i><i></i></div>
+
+    <div class="ov" id="ov">
+      <div class="shade" id="shade"></div>
+      <div class="frame" id="frame"><span class="sz" id="sz"></span></div>
+      <div class="trans" id="trans"></div>
+      <div class="g t"></div><div class="g b"></div><div class="g l"></div><div class="g r"></div>
+
+      <div class="plate selbar" id="selbar"></div>
+      <div class="plate wbar" id="wbar">
+        <span class="kindtag">盯着这块，直到</span>
+        <span class="pick" id="wPick"><button data-w="done">跑完或报错</button><button class="on" data-w="change">有变化</button><button data-w="text">出现文字</button><button data-w="num">数字 ≥</button></span>
+        <input id="wVal" autocomplete="off" spellcheck="false">
+        <button class="dispatch" id="wGo">开始盯 ↵</button>
+        <button class="act x" id="wX" title="不盯了">✕</button>
+      </div>
+      <div class="plate tbar" id="tbar">
+        <button class="act on" data-tb="show">译文</button>
+        <button class="act" data-tb="orig">看原画面</button>
+        <button class="act" data-tb="copy">复制</button>
+        <button class="act" data-tb="re">重选</button>
+        <button class="act x" data-tb="close" title="关闭">✕</button>
+      </div>
+
+      <div class="plate card" id="card">
+        <div class="c-head" id="cHead" title="按住拖动；双击回到默认位置"><span class="grip">⠿</span><b id="cKind">回答</b><span id="cSrc"></span><button class="act x" id="cPin" title="钉在屏幕上：收起小助手后它还在">钉住</button><button class="act x" id="cMini" title="收成一行">–</button><button class="act x" id="cClose" title="关闭（Esc）">✕</button></div>
+        <div class="c-body" id="cBody"></div>
+        <div class="c-foot">
+          <button class="act" id="cCopy">复制</button>
+          <button class="act" id="cSave">保存</button>
+          <button class="act" id="cRep" title="用这段结果替换掉你选中的原文">替换原文</button>
+          <button class="act pri" id="cWrite" title="把这段结果打进光标所在的输入框，只填不发">写到光标处</button>
+          <button class="act" id="cAgent">交给 Agent</button>
+          <span class="note">不保存</span>
+        </div>
+      </div>
+
+      <div class="plate bar" id="bar">
+        <div class="b-row">
+          <span class="grip" title="按住拖动；双击回到岛下面">⠿</span><span class="orb pulse"></span>
+          <span class="ctxs" id="ctxs"></span>
+          <input id="inp" placeholder="问点什么，或在屏幕上拖一个框…" autocomplete="off" spellcheck="false">
+          <span class="model">deepseek-flash</span>
+          <button class="send" id="send" title="发送（Enter）">↑</button>
+        </div>
+        <div class="b-chips" id="chips">
+          <button class="act" id="plusBtn" title="再带上别的内容一起问">＋</button>
+          <span class="hint" id="hint"></span>
+          <button class="act selonly" data-q="translate">翻译</button>
+          <button class="act selonly" data-q="explain">解释</button>
+          <button class="act selonly" data-q="sum">总结</button>
+          <button class="act fileonly" data-q="fsum">总结这个文件</button>
+          <button class="act cliponly" data-q="clip">整理成一段</button>
+          <button class="act chatonly" data-toy="夸我一句">夸我一句</button>
+          <button class="act chatonly" data-toy="骂醒我">骂醒我</button>
+          <button class="act chatonly" data-toy="帮我选：外卖还是食堂">帮我选</button>
+          <button class="act chatonly" data-toy="安静一会儿">安静一会儿</button>
+          <button class="act" id="chatChip" title="随口说一句，它只回一句：说出来并出一行字，不开回答卡、不进记录">说一句</button>
+          <button class="act agent" id="agentChip">交给 Agent<i>Tab</i></button>
+        </div>
+        <div class="agentrow" id="agentRow">
+          <span>执行</span><span class="pick" id="execPick"><button class="on">Claude Code</button><button>Codex</button><button>DSH</button></span>
+          <span>项目</span><span class="pick" id="projPick"><button class="on">papers</button><button>BrimDeck</button><button>不指定</button></span>
+          <button class="dispatch" id="dispatch">派出去 ↵</button>
+        </div>
+        <div class="plate menu" id="plusMenu">
+          <button class="act" data-add="more">再框一块<i>Shift + 拖</i></button>
+          <button class="act" data-add="clip">剪贴板最近 3 条<i>岛里的剪贴板</i></button>
+          <button class="act" data-add="file">survey-2026.pdf<i>中转站里的文件</i></button>
+        </div>
+      </div>
+      <div class="plate dhint" id="dhint">直达 · 拖一个框，松手就执行上次的动作（默认翻译）· Esc 退出</div>
+    </div>
+
+    <div class="ipage" id="ipage">
+      <div class="ip-head"><span class="orb"></span><b>小助手</b>
+        <div class="tabs" id="tabs"><button class="on" data-t="run">进行中<em id="nRun"></em></button><button data-t="res">结果<em id="nRes"></em></button><button data-t="his">历史</button></div>
+        <button class="ip-ask" id="ipAsk">问一句 · Alt+Q</button>
+      </div>
+      <div class="ip-list" id="ipList"></div>
+    </div>
+
+    <div class="island" id="island">
+      <button class="pill" id="pill" title="点击展开小助手页">
+        <span class="charge"></span>
+        <span class="idle"><span class="eq"><i></i><i></i><i></i></span><span id="clock">21:42</span></span>
+        <span class="live"><span class="orb pulse"></span>小助手</span>
+      </button>
+      <button class="face" id="face"><span class="fc"><i></i><i></i></span><span class="heldn" id="faceN" style="display:none"></span></button>
+      <button class="orbs" id="orbs" title="派出去的任务，点击查看"></button>
+    </div>
+    <div class="fly" id="fly"></div>
+    <div class="awayveil"><div>屏幕锁着 · 你不在<small>这段时间发生的事不出声，先攒着。点上面的“模拟：回来了”。</small></div></div>
+    <div class="busytag">开会 / 全屏中 · 不出声</div>
+    <div class="toast" id="toast"><i></i><em class="wave"><u></u><u></u><u></u><u></u></em><b id="toastHead"></b><span id="toastSub"></span><button id="toastYes" class="yes">允许</button><button id="toastSee">看一眼</button><button id="toastOk">知道了</button></div>
+  </div>
+  </div>
+  <div class="vlog"><h3>它的记录 · 最近几句（说了的，和没说的原因）</h3><div id="vrows"></div></div>
+
+  <h2>角色卡</h2>
+  <p class="lead">性格是四样东西：<b>怎么说</b>（台词本）、<b>什么声音</b>、<b>多爱说</b>（话量）、<b>在意什么</b>。点一张卡换角色，舞台上那张小脸和它说的话跟着换。下面每一句都能点了听。</p>
+  <div class="who" id="whoCards"></div>
+  <h3 class="sub">同一件事，四种说法（点了听）</h3>
+  <table id="cmp"></table>
+  <div class="controls bookhead" id="bookHead"></div>
+  <div class="book" id="book"></div>
+  <p class="lead" style="margin-top:10px">台词本可以直接改，比改一段提示词直观：点 ✕ 划掉太油的，它就不再说这句；在右边的框里打一句回车就加上。新加的句子还没有录音（黄字“未配音”），原型里先用浏览器朗读顶着；真实实现里保存台词本时补配。同一件事有好几种说法，刚说过的那句不会马上再说。</p>
+
+  <h2>v4 新加的五件事</h2>
+  <ul class="notes">
+    <li><b>⑯ 换个性格。</b>四个预设：损友、搭子、管家、猫。同一件事（任务出错）四个角色各说各的；“同一首歌第五遍”这种事，管家不在意音乐，所以不说——<b>在意什么也是性格</b>。角色卡是一个文件夹（名字、性格描述、音色、话量、在意什么、台词本、录音），可以像面板主题那样新建、复制、导出给别人。</li>
+    <li><b>⑰ 戳它。</b>点岛旁那张小脸，它按当下回一句：没事时“干嘛？”；手上有任务在跑时“别催，还跑着呢”，字上顺带写着进度；有任务在等你确认时直接把“允许”递过来。十秒内连着戳，它会烦（第二三下“戳上瘾了是吧？”，第四下“别戳了！干活去！”）。夜里戳它是困的。不用打字，是最轻的一种互动。</li>
+    <li><b>⑱ 说一句回一句。</b>唤起后随口打一句（“今天好累”“帮我选：外卖还是食堂”“夸我一句”“骂醒我”），它只回一句，说出来并出一行字，不开回答卡、不进记录。短句、又像闲聊的话会自动走这条路（指令条下面那行提示会写“↵ 它回你一句”）；也可以点指令条上的“说一句”强制走。“安静一会儿”让它闭嘴，戳一下恢复；“明天提醒我……”它记下，第二天开工时告诉你（先打这句，再点上面的“开工”）。<b>原型里的回话是按关键词挑的固定台词</b>；真实实现里这一句由模型按角色卡现写、现配音。</li>
+    <li><b>⑲ 岛上的事它有反应。</b>只用岛已经知道的东西，不截屏：Agent 等确认 / 出错 / 做完、额度见底和恢复、设备快没电、戴上耳机、手机传来文件、风扇狂转、同一首歌放了第几遍、换歌、凌晨还在写、两小时没动、开工和收工。上面“让它有事可反应”那一排可以一个个点。</li>
+    <li><b>⑳ 专注一会儿。</b>你说要专心，它回一句“行，我闭嘴，到点叫你”就不出声了。期间要紧的事（等确认、出错）只出字；不要紧的攒着，到点和“时间到”一起说；闲话直接丢掉。专注时戳它：“不是要专心吗？”</li>
+  </ul>
+
+  <h2>它什么时候说、什么时候不说</h2>
+  <ul class="notes">
+    <li><b>嘴里是反应，字上是内容。</b>它不念任务名、文件名、英文、数字和路径。所以台词能全部提前配好音，外放时旁边有人也听不出你在干什么。没开声音的时候，那行字照样完整。</li>
+    <li><b>话量四档</b>：不出声 / 只说要紧的（等确认、出错、你让盯的到了、提醒到点、回来有事）/ 有事都说（加上做完了、额度、电量、文件、开工收工）/ 话多（加上音乐、熬夜、久坐这些闲话）。每个角色有自己的默认档：管家默认“只说要紧的”，另外三个默认“话多”。台词本里每件事后面标着它属于哪一档。</li>
+    <li><b>你戳它、你跟它说话，它一定回。</b>话量调到“不出声”时只出字。</li>
+    <li><b>你正看着就不说。</b>岛内页开着，或者鼠标就在岛上，字你已经看到了（回你的话不受这条限制）。</li>
+    <li><b>一按就停。</b><kbd>Esc</kbd>、唤起小助手、把鼠标移到岛上、点那行字上的任何按钮，声音立刻停。</li>
+    <li><b>挨得很近的几件事，只说最要紧的那一句</b>，其余的列在字上。v3 是把几件事拼成一句念；录音拼不了，也不该拼——它是在反应，不是在汇报。</li>
+    <li><b>不方便就攒着</b>（v3 的规则原样留着）：开会、全屏、锁屏、你不在，不出声也不弹字，小脸右上角记个数；方便了说一句“回来了？有事儿等你”，事情列在字上。闲话过了就不补。</li>
+    <li><b>说话时音乐压低</b>，说完恢复（原型里是律动条变淡变慢）。</li>
+    <li><b>外放时不说闲话</b>（可选，默认关）：打开后，“话多”那一档的闲话只在戴着耳机时说。</li>
+    <li><b>每句话都留底。</b>舞台下面那一栏就是岛内“历史”里的样子：说了什么，没说的是因为什么。</li>
+  </ul>
+
+  <h2>拿掉的，和不做的</h2>
+  <ul class="notes">
+    <li><b>拿掉“听要点”。</b>三四句的讲稿对这个角色来说太长；回答、译文、解释都不念。</li>
+    <li><b>拿掉“多陪两句”那一档的写法。</b>v3 是在通知后面挂关心的话（“任务我盯着，你去歇会儿”）；v4 里它就是角色自己的一句闲话。</li>
+    <li><b>一个角色一个声音。</b>上一轮说的“一个 Agent 一个声音”收回：Agent 的事由它转述，听起来才像一个人。</li>
+    <li><b>不持续录音，不做喊名字唤醒。</b>以后要加“听”，只做按住快捷键说一句。</li>
+    <li><b>不截屏找话说。</b>它只对岛已经拿到的数据有反应。</li>
+    <li><b>不用声音代替确认。</b>危险操作仍然要你点“允许”，它只负责说一声有东西在等。</li>
+    <li><b>不编。</b>“第五遍”“第三次”“上周三也见过”这类话只在有真实计数时才说。</li>
+  </ul>
+
+  <h2>声音怎么做</h2>
+  <table>
+    <tr><th style="width:190px">要做的</th><th>实现方式</th><th style="width:300px">可以接上的现有代码</th></tr>
+    <tr><td>固定台词</td><td>建角色或改台词时配一次音，存成文件；之后开口只是放一段录音：不用等、不联网、不花钱，对方电脑上也不需要装语音模型。这一页的 296 句（2350 个字）就是这么来的：调 BreezeBlue 的接口，同时要 3 句，一共 858 秒，花了约 423 积分，平均一句 1.4 积分；96 kbps 的 mp3 合计 6.3 MB，连起来 504 秒。联网、密钥和积分只在配音这一步要，也就是建角色或改台词的时候。</td><td>本页文件夹里的 <code>make-voice.py</code>（密钥放在环境变量里，不写进文件；改了台词或换了音色再跑一次，只补缺的）</td></tr>
+    <tr><td>现说的那一句</td><td>“说一句回一句”的回话没法提前配：模型按角色卡写一句不超过二十个字的话，再用这个角色的同一个音色现配，声音才和固定台词对得上。配这一页时先试的 5 句，整句返回各用了 2.1–4.3 秒（不是流式）；deepseek-voice 的 README 记过流式接口的一次实测，第一段声音约 0.56 秒。这一句要联网，每句都扣积分；连不上的时候只出字。</td><td>deepseek-voice 里调 BreezeBlue 流式接口的那一段</td></tr>
+    <tr><td>带语气的声音</td><td>这一页每句都是音色自己的默认口气。BreezeBlue 的接口文档里有一个 <code>instructions</code> 字段，可以给每一句写一句表演提示（“不耐烦地”“困得睁不开眼”）；这一版没有用它，效果我也没试过。要用的话，台词本里给每件事加一栏语气。</td><td>—</td></tr>
+    <tr><td>不联网的备选</td><td>想让“现说的那一句”不依赖网络，本地有 CosyVoice3（模型已经在你硬盘上，deepseek-voice 还没接它）。上一轮试跑：载入 16 秒，11 句短句每句生成 1.5–4 秒，显存峰值 3.4 GB；它能照一段录音学音色。试跑的 11 段在 <code>assistant-summon-v4-voice/_cosy</code> 里。</td><td>—</td></tr>
+    <tr><td>角色卡</td><td>一个文件夹：一份卡片文件（名字、性格描述、音色、话量、在意什么）、台词本、录音。新建角色时让模型按性格描述把每件事各写几种说法，你过一遍台词本，再一次配完。</td><td>面板主题那一套新建 / 复制 / 导入导出（<code>PanelThemeFile</code>）</td></tr>
+    <tr><td>常驻的小脸</td><td>岛旁现在的小圆只在有任务时出现，点它是打开那件事。要多一枚常驻的，点它是“戳”。</td><td><code>AssistantStatusDock</code></td></tr>
+    <tr><td>它能知道的事</td><td>都是岛已有的数据：Agent 的等确认 / 完成、额度、设备电量和耳机、文件中转、处理器占用、正在放的歌。<b>“同一首放了第几遍”“同一个报错第几次”岛现在不记</b>，要各加一个计数。</td><td><code>AgentBridge</code>、<code>UsageMetric</code>、<code>Devices</code>、<code>SystemMonitor</code>、<code>Music</code></td></tr>
+    <tr><td>播放</td><td>和 v3 一样：项目里只有抓声音的代码，要新写一小段播放；说话时把正在放歌的程序音量降到三成左右，说完渐回。</td><td><code>SystemControls.Audio</code></td></tr>
+    <tr><td>不在 / 全屏 / 开会</td><td>和 v3 一样。</td><td><code>DisplayPower</code>、<code>ScreenPolicy</code></td></tr>
+  </table>
+
+  <h2>v4 还能加、这版没画的</h2>
+  <ul class="notes">
+    <li><b>越用越熟。</b>新角色先客气，用久了才开始损你：台词本分两层，戳够一百下或用满一周解锁第二层。</li>
+    <li><b>记得事。</b>记次数，记你对它说过的话，所以能接梗（“这个报错上周三也见过”）。</li>
+    <li><b>它自己的状态。</b>这版只画了困（夜里）、烦（连着戳）、安静、专注。还可以有：连着顺利就来劲，半天没事会无聊。</li>
+    <li><b>按住说话。</b>按住快捷键说一句，松手它回一句。deepseek-voice 装快速音色用的那个库自带语音识别接口，只差一个识别模型。</li>
+    <li><b>替我念这句。</b>选中一句话，让它用自己的口气念出来。要现配音。</li>
+    <li><b>换歌时串一句。</b>像电台主持那样在两首歌之间说，而不是压在歌上面。</li>
+  </ul>
+
+  <h2>v4 还需要你定的</h2>
+  <ul class="notes">
+    <li><b>台词对不对味。</b>四个角色的台词是我写的，在台词本里直接划掉不喜欢的、补上你想要的，比我再猜一轮快。四个预设留哪几个也请你定。</li>
+    <li><b>声音。</b>四个音色是你点的；哪个角色用哪个是我按性格配的：损友＝叶修2，搭子＝大肥鱼（机灵版），管家＝墨香少女，猫＝大肥鱼（迷糊版）。想对调，改台词本里那个角色的 <code>speaker</code> 和 <code>voice</code> 两栏，再跑一次 <code>make-voice.py</code>，只重配这个角色（七十多句，一百积分左右）。我听不到声音，这些录音没有逐句核对过，只确认了 296 句都有文件、时长正常；读错或口气不对的告诉我是哪句，单独重配那一句。每句现在都是音色自己的默认口气，要不要拿几句试一下上面说的表演提示？</li>
+    <li><b>小脸要不要常驻。</b>常驻就是岛右边一直多 30 像素。也可以只在它有话说、或鼠标靠近岛时出现。</li>
+    <li><b>现说的那一句用哪个模型。</b>本地小模型快、不花钱，接梗的水平要试；当前的聊天模型好一些，但要联网，也慢。</li>
+    <li><b>默认话量。</b>我按“跟角色走”画的，三个角色默认“话多”。第一次打开就这么爱说，会不会太吵？</li>
+    <li><b>角色包带着录音分发，许可要查。</b>公开音色配出来的录音能不能随软件一起分发，BreezeBlue 的条款我没有查。叶修2 是克隆音色：自己用没问题；放进公开发布的 BrimDeck 之前，要确认这个声音的来源允许这样用。</li>
+    <li><b>和已认可的小助手规划有两处相反。</b>那份规划写了“不做角色广场”，也把桌面宠物列在“不要再做”里。这一版按你现在说的画，定下来以后那份文档要改。</li>
+  </ul>
+
+  <h2>v2 新加的五件事</h2>
+  <ul class="notes">
+    <li><b>⑥ 框到什么，就给什么按钮。</b>选区下面的工具条最左边写着它认出来的类型，按钮跟着换：报错 →“怎么修 / 交给 Agent 修”；图表 →“这张图说明了什么 / 提取数据”；公式 →“复制 LaTeX”；代码 →“解释代码 / 复制成代码”；论文标题 →“查这篇 / 找相关工作”（后者作为后台任务派出去，回到岛旁的小圆）；聊天记录 →“帮我回”；进度条 →“盯着它”。高亮的第一个按钮按 <kbd>Enter</kbd> 就执行；你上次对这类内容用了哪个，下次它排第一。在终端的红字、柱状图、公式、代码、论文标题上各框一下试试。</li>
+    <li><b>⑦ 帮我盯着。</b>框住一块 →“盯着”→ 选条件（跑完或报错 / 有变化 / 出现某个词 / 数字到多少）→ 开始盯。小助手收起，被盯的地方留一个很淡的虚线角标，岛旁多一枚小圆；盯的是进度条时，小圆外圈就是那条进度。条件达成时小圆变绿，并向右伸出一行字，几秒后收回；点“看一眼”会把那块地方闪一下。定时提醒走同一套：在指令条里打“20 分钟后提醒我看结果”回车。上面的“模拟：让训练跑完”可以快进。</li>
+    <li><b>⑧ 写到光标处 / 帮我回。</b>光标在某个输入框里时唤起（先点“模拟：光标在聊天输入框”，或直接点聊天窗口的输入框），说“跟她说周五前给初稿”，回答卡上多一个“写到光标处”，点了就把结果打进输入框，小助手自己收起——只填不发。框住聊天记录点“帮我回”，给三种语气的草稿，点哪条填哪条。</li>
+    <li><b>⑨ 一次问好几块。</b>框完点“＋ 再框”，或者按住 <kbd>Shift</kbd> 再拖：前一块留下来变成带编号的虚线框，指令条里一块一个标签，可以单独去掉；然后一起问（“图和正文说的是一回事吗”）。指令条左下角的“＋”还能带上剪贴板最近几条、中转站里的文件。也可以把文件直接从资源管理器拖到指令条上（原型里真的能拖）；拖到收起的岛上会自动唤起。</li>
+    <li><b>⑩ 双击直达。</b>连按两下 <kbd>Alt</kbd>+<kbd>Q</kbd>：不出指令条，直接拖框，松手就执行这类内容上次用的动作（默认翻译）。翻完可以接着框下一块，<kbd>Esc</kbd> 退出。日常翻译从三步变成一步。</li>
+  </ul>
+
+  <h2>这一版定了什么</h2>
+  <ul class="notes">
+    <li><b>一个入口、一个框。</b>唤起后只有一条指令条，不分“办事 / 聊会儿”。有选中文字或框了区域时，它变成这句话的上下文（左侧小标签，可以去掉）。</li>
+    <li><b>四件事共用同一套手势。</b>拖框 → 按内容给出的按钮，或直接提问；选中文字后唤起 → 翻译 / 解释 / 总结；直接打字 → 临时对话；<kbd>Tab</kbd> 或“交给 Agent” → 选执行者和项目后派出去。</li>
+    <li><b>翻译沿用现在的框选逻辑</b>：译文盖在原位置，下面一条小工具条（译文 / 看原画面 / 复制 / 重选）。</li>
+    <li><b>回答出现在内容旁边</b>，不遮住被问的那块；没有选区时落在指令条下面。可以接着追问，同一张卡片里往下排。</li>
+    <li><b>默认不留记录。</b>卡片上点“保存”才进岛里的“结果”；派给 Agent 的任务一定进记录。</li>
+    <li><b>唤起时不截全屏。</b>只读选中文字和前台窗口标题；像素只在你拖框时才截取那一块。</li>
+    <li><b>长任务回到岛上。</b>派出去后指令条缩成一枚小圆飞到岛旁，外圈是进度；多个任务并成跑道形；需要你确认时变琥珀色。岛自己那一行不让位、不显示消息。</li>
+    <li><b>岛内小助手页只看不聊</b>：进行中（含等你确认的步骤）、结果、历史三个标签，没有输入框，右上角“问一句”回到屏幕唤起。</li>
+  </ul>
+
+  <h2>不挡视野（v1 已有）</h2>
+  <ul class="notes">
+    <li><b>都能拖。</b>回答卡按住标题栏拖，指令条按住空白处或左边的 ⠿ 拖；双击回到默认位置。拖过之后它不再自己跳位置，指令条的位置会一直记着。</li>
+    <li><b>指令条自己让路。</b>你框的区域或选中的文字正好在它下面时，它滑到屏幕下方；选区取消后回来。（唤起后在论文标题那一带拖个框试试。）</li>
+    <li><b>按住 <kbd>Ctrl</kbd> 透视。</b>所有浮层瞬间变透明，松开恢复，不用挪东西就能看一眼被挡住的内容。</li>
+    <li><b>收成一行（–）。</b>回答卡缩成只剩标题的小条，再点展开。</li>
+    <li><b>钉住。</b>把回答钉在屏幕上，收起小助手后它还在，可以拖、可以收成一行，边看边干活；✕ 取下。WPF 里是一个不抢焦点的小置顶窗口。</li>
+    <li><b>替换原文。</b>对选中文字做翻译后，可以一键把结果写回原处（实现上是把结果放进剪贴板再发一次粘贴）。</li>
+  </ul>
+
+  <h2>还能加、这版没画的</h2>
+  <ul class="notes">
+    <li><b>持续翻译</b>：把框钉在一块区域上（字幕、聊天窗口、游戏对话），画面变了自动重翻。只在画面有变化时才识别，可用本地模型。</li>
+    <li><b>找回上一张</b>：唤起后按 <kbd>↑</kbd> 找回刚才关掉的那张回答，不用重新问。</li>
+    <li><b>润色 / 改写后替换</b>：选中自己写的一段话 →“润色”“改短”“换成英文”，结果直接替换。</li>
+    <li><b>框里的文字可以直接选</b>：框选后识别出的文字能像网页一样划选复制，不必整块提取。</li>
+    <li><b>写脚本并运行</b>：说“帮我把下载文件夹按类型分好”，小助手写出脚本，卡片里显示要执行的内容，确认后运行——这是“掌控电脑”最短的一条路。</li>
+    <li><b>直接操作岛和系统</b>：打“静音”“下一首”“连上耳机”“勿扰一小时”，本地直接执行，不走大模型。</li>
+    <li><b>随手记</b>：框一块点“记下”，带着来源（窗口标题、网址）进收集箱；之后说“把今天记的整理成笔记”。</li>
+    <li><b>自己的快捷指令</b>：把常用的话存成按钮（“翻成学术英文”“解释给本科生听”），可以绑定到某个应用。</li>
+    <li><b>问硬件监控</b>：打“为什么这么卡”，直接拿监控页的数据回答是哪个进程。</li>
+  </ul>
+
+  <h2>WPF 里怎么落</h2>
+  <table>
+    <tr><th style="width:190px">原型里的东西</th><th>实现方式</th><th style="width:300px">可以接上的现有代码</th></tr>
+    <tr><td>屏幕层</td><td>每个显示器一个无边框透明置顶窗口；压暗是一条带洞的 <code>Path</code>（<code>CombinedGeometry</code> Exclude 选区）。</td><td><code>RegionSelectionWindow</code>、<code>RegionSelectionVisual</code>、<code>AmbientAiOverlay</code></td></tr>
+    <tr><td>边缘光晕</td><td>四条矩形，<code>LinearGradientBrush</code> 填色 + 另一方向的渐变做 <code>OpacityMask</code>；只动 <code>Opacity</code>，不用 BlurEffect，4K 屏上只重绘四条窄带。思考中把呼吸周期从 3 s 缩到 0.9 s。</td><td><code>LensGlowVisual</code>、<code>LensGlowWindow</code></td></tr>
+    <tr><td>指令条 / 回答卡 / 工具条</td><td>都是屏幕层里的 <code>Border</code>（纯色 + 1px 描边 + 圆角），出现用 <code>TranslateTransform</code> + <code>Opacity</code>。玻璃主题下可以换成现有玻璃材质。</td><td><code>RegionTranslationToolbar</code>、<code>RegionTranslationDock</code></td></tr>
+    <tr><td>选中文字</td><td>唤起瞬间读一次前台选区，读不到就当没有。</td><td><code>SelectionReader</code>、<code>DesktopContextTracker</code></td></tr>
+    <tr><td>原位译文</td><td>与现在的区域翻译相同。</td><td><code>RegionTranslateSession</code>、<code>ManualRegionTranslation</code></td></tr>
+    <tr><td>临时对话</td><td>内存里的一段对话，关掉即丢；点“保存”才写账本。</td><td><code>Conversation</code>、<code>ButlerRuntime</code>（已合并成一个输入口）</td></tr>
+    <tr><td>派给 Agent → 岛旁小圆</td><td>飞入是一个 <code>Border</code> 的位置 / 尺寸 / 圆角动画，结束后交给岛旁的圆环。</td><td><code>AgentBridge</code>、<code>AgentDock</code>、<code>AgentProgressRing</code>、<code>AssistantStatusDock</code></td></tr>
+    <tr><td>按内容换按钮</td><td>框选后的截图先过本地 OCR；按规则分类（<code>Traceback</code> / <code>Error</code> → 报错，等宽字体 + 关键字 → 代码，前台进程名是终端 / 聊天软件 / 阅读器等）。认不出就是“画面”，给通用的三个按钮。分类不走大模型，所以按钮和选区同时出现。</td><td><code>RegionSelectionWindow</code>、<code>DesktopContextTracker</code></td></tr>
+    <tr><td>盯着</td><td>每 1–2 秒截一次那块区域，先比像素哈希，变了才 OCR / 判断条件；显示器熄灭时暂停。角标是一个点击穿透的小置顶窗口。达成后的那行字是岛旁圆环的宽度动画。</td><td><code>AgentProgressRing</code>、<code>AssistantStatusDock</code>、持续翻译同一套截取</td></tr>
+    <tr><td>写到光标处</td><td>唤起时记下前台窗口和焦点控件；写入 = 把焦点还给它，再用 <code>SendInput</code> 发 Unicode 文本（或放进剪贴板发一次粘贴，之后恢复剪贴板）。只填不发。</td><td><code>SelectionReader</code></td></tr>
+    <tr><td>多块上下文</td><td>压暗用的那条 <code>Path</code> 多挖几个洞；每块各存一张截图，提问时一起发。</td><td><code>RegionSelectionVisual</code></td></tr>
+    <tr><td>文件 / 剪贴板进指令条</td><td>指令条 <code>AllowDrop</code>；剪贴板和中转站直接读岛里已有的数据。</td><td>剪贴板页、文件中转站</td></tr>
+    <tr><td>双击直达</td><td>第一下照常唤起（不加延迟），400 ms 内的第二下把指令条收起、只留十字光标。每类内容上次用的动作记在设置里。</td><td><code>demo/AssistantDemo/App.xaml.cs</code> 里的 <code>RegisterHotkey</code></td></tr>
+    <tr><td>岛内页</td><td>三个列表，行高固定，不滚动时每页 4 行。</td><td><code>AssistantWindow</code>（岛内已是只看历史的模式）、<code>AssistantLedger</code></td></tr>
+  </table>
+
+  <h2>v2 留下的、还需要你定的</h2>
+  <ul class="notes">
+    <li><b>回答位置</b>：上面可以切“选区旁 / 岛下方”对比。我倾向选区旁。</li>
+    <li><b>屏幕动效强度</b>：四边光晕最像手机，但全屏窗口每帧要合成；“只亮顶部”便宜得多，也和岛的位置呼应。</li>
+    <li><b>单击还是长按</b>：长按能避免误触，但每次要多等 0.3 秒。原型里两种都能试。</li>
+    <li><b>盯着的东西到了怎么提醒</b>：原型里是小圆变绿 + 向右伸出一行字。也可以只变色不出字，或者再加一声提示音。</li>
+    <li><b>内容识别放哪</b>：原型按“本地规则、不走大模型”画的，快但会认错；认错时退回通用按钮。要不要允许慢半秒换更准？</li>
+    <li><b>写到光标处要不要先确认</b>：现在是点一下就填。聊天窗口里填错了删掉就行，但终端里可能不想这么直接。</li>
+    <li><b>旧的岛内对话页</b>：这版直接换成“进行中 / 结果 / 历史”。账本、提醒、“关于我”收进设置，还是保留一个入口？</li>
+  </ul>
+</div>
+
+<script src="assistant-summon-v4-voice/clips.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const stage = $('stage'), ov = $('ov'), frame = $('frame'), bar = $('bar'), card = $('card'), inp = $('inp');
+const W = 1180, H = 664;
+const opt = { pos:'near', glow:'full', hold:'tap', talk:'3', rate:'1' };
+let scn = 0, strm = 0, region = null, hasSel = false, agentOpen = false, cardAnchor = null, turns = 0, answerN = 0;
+const tasks = [], saved = [];
+let tab = 'run';
+let barMoved = false; const ORIG = $('sel').textContent;
+let caret = false, wr = 0, lastTap = 0;
+const kept = [], extras = [], remembered = {};
+const train = { p:31, speed:.12, state:'run' };
+const NUM = '①②③④⑤⑥⑦⑧';
+/* 框到什么，就给什么按钮。真实实现里是 OCR 文字 + 前台进程名的本地规则，不走大模型 */
+const KIND = {
+  text:{ name:'文字', acts:['translate', 'explain', 'ocr'] },
+  paper:{ name:'论文标题', acts:['lookup', 'related', 'translate'] },
+  formula:{ name:'公式', acts:['latex', 'explainF'] },
+  chart:{ name:'图表', acts:['chart', 'chartData'] },
+  code:{ name:'代码', acts:['explainC', 'copyCode', 'translate'] },
+  error:{ name:'报错', acts:['fix', 'fixAgent', 'translate'] },
+  progress:{ name:'进度', acts:['watch', 'where'] },
+  chat:{ name:'聊天记录', acts:['reply', 'translate', 'sum'] },
+  any:{ name:'画面', acts:['translate', 'explain', 'ocr'] }
+};
+const ACT = { translate:'翻译', explain:'解释', ocr:'提取文字', lookup:'查这篇', related:'找相关工作', latex:'复制 LaTeX', explainF:'解释公式', chart:'这张图说明了什么', chartData:'提取数据', explainC:'解释代码', copyCode:'复制成代码', fix:'怎么修', fixAgent:'交给 Agent 修', watch:'盯着它', where:'现在到哪了', reply:'帮我回', sum:'总结', compare:'一起对比' };
+/* 动作 → [回答卡标题, 固定文案]；没有固定文案的按内容类型取 */
+const SAY = { explain:['解释'], explainC:['解释'], explainF:['解释'], chart:['读图'], where:['进度'], fix:['怎么修'], lookup:['查论文'], sum:['总结', 'chatSum'], ocr:['提取文字', 'ocr'], latex:['复制 LaTeX', 'latex'], copyCode:['复制成代码', 'copyCode'], chartData:['提取数据', 'chartData'], compare:['对比', 'multi'] };
+const ZONES = [['title', 'paper'], ['p1', 'text'], ['p2', 'text'], ['eq', 'formula'], ['figbox', 'chart'], ['code', 'code'], ['err', 'error'], ['prog', 'progress'], ['msgs', 'chat']];
+const WHERE = { text:'浏览器', paper:'浏览器', formula:'浏览器', chart:'浏览器', code:'router.py', error:'终端', progress:'终端', chat:'聊天', any:'屏幕' };
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const rel = el => { const s = stage.getBoundingClientRect(), r = el.getBoundingClientRect(); return { x:r.left - s.left, y:r.top - s.top, w:r.width, h:r.height }; };
+
+const TEXT = {
+  selT: '我们的方法用一个轻量编码器给每个段落打分，只保留得分最高的几段，阅读开销降低了 71%，而回答准确率的损失不到一个点。',
+  selE: '这句话是论文的核心做法和结果：\n· 做法：先用一个很小的模型给所有段落打分，只把最相关的几段交给大模型读。\n· 结果：要读的内容少了约七成，准确率只掉不到 1 个百分点。\n· 留意：“不到一个点”是在他们自己选的三个基准上测的。',
+  selS: '先筛后读：轻量编码器挑出少数段落，阅读开销 −71%，准确率几乎不变。',
+  regL: '我们的方法用一个轻量编码器给每个段落打分，只保留得分最高的几段，阅读开销降低了 71%，而回答准确率的损失不到一个点。我们还证明，这个路由步骤无需重新训练就能迁移到其他领域。',
+  regD: '# 只保留值得读的段落\n按查询给每个段落打分，取分数最高的 k 段返回。\n# 待办：把编码器调用合并成批处理',
+  regE: '（示例回答）框里这块内容在说：先对所有段落做一次便宜的打分，再只读分数最高的几段。右边的代码正是这一步——route() 排序后取前 k 个。',
+  ocr: '已提取 3 行文字并复制到剪贴板。',
+  titleZh: '用于长上下文检索的稀疏路由',
+  chatZh: '嗨！周五前能把第 3 节的初稿发我吗？\n审稿人还想要消融实验的表。',
+  errZh: '回溯（最近一次调用在最后）：\n  文件 "eval.py"，第 12 行\n模块未找到：没有名为 faiss 的模块',
+  chart: '这张图比较了三个基准上路由前后的阅读开销：蓝色是路由前，黄色是路由后。\n三组都降到原来的三分之一左右，第三组降得最多（85 → 22）。\n留意：图里没有误差线，也没有标单位。',
+  chartData: '已提取成表格并复制，可以直接粘进 Excel：\n基准    路由前   路由后\nA       92      30\nB       78      26\nC       85      22',
+  latex: '已复制 LaTeX：\ns(q,p)=\\sigma\\!\\left(E(q)^{\\top}E(p)\\right)',
+  formula: '这是打分公式：把查询 q 和段落 p 各自编码成向量，做内积，再过一个 sigmoid 压到 0–1。分数越高，这段越值得读。',
+  codeE: 'route() 做三件事：\n1. 用编码器给每个段落打分；\n2. 按分数从高到低排序；\n3. 只返回前 k 个（默认 4）。\n下面的待办是把逐条打分改成批处理，段落多的时候会快很多。',
+  copyCode: '已识别为 Python，7 行，按原缩进复制到剪贴板。',
+  fix: '环境里缺 faiss 这个库。在这个终端所在的项目（papers）里运行：\npip install faiss-cpu\n有显卡的话装 faiss-gpu。装完重新跑 eval.py 就行。',
+  lookup: 'Sparse Routing for Long-Context Retrieval\nOrtega、Tanaka、Whitfield · 预印本 2611.04218\n· 有公开代码 · 3 个基准\n· 最接近的工作：DPR、ColBERT、RankGPT\n（示例数据）要完整的对比，点“找相关工作”派出去。',
+  chatSum: 'Mara 要两样东西：第 3 节初稿（周五前），以及审稿人要的消融实验表。',
+  multi: '对比你框的这几块：\n① 图：三个基准上阅读开销都降到约三分之一，平均降幅约 69%。\n② 正文：写的是“降低 71%”。\n两者基本对得上，但正文的 71% 比图里算出来的略高，可能是加权平均，建议在图注里写明。',
+  file: '{f}（42 页）的要点：\n· 综述了 2023–2026 年的长上下文检索方法，分成“先筛后读”和“边读边筛”两类；\n· 第 5 节的对比表里没有收录稀疏路由；\n· 结论认为现有评测基准偏短，区分不出方法。',
+  clip: '把剪贴板最近 3 条整理成一段：\n稀疏路由先用轻量编码器筛出少数段落，再交给大模型阅读；阅读开销降低约七成，准确率损失不到一个点，并且不重新训练就能迁移到其他领域。',
+  draft: "I'll send you the first draft by Friday.",
+  chat: [
+    'Sparse routing 是在生成之前先做一次筛选：用小模型给段落打分，只留最相关的几段。普通 RAG 通常把检索到的内容全部塞给大模型。差别在于“读多少”由谁决定。',
+    '适合，但要换打分信号。代码库里相关性更多来自调用关系和符号引用，纯语义打分容易漏掉被间接依赖的文件。可以先用符号索引粗筛，再做路由。',
+    '可以。要我把这件事交给 Agent 在你的仓库里试一下吗？按 Tab 就能派出去。'
+  ]
+};
+
+const REPLIES = [
+  { tone:'简短', text:"Sure — I'll send the Section 3 draft and the ablation table by Friday.", zh:'好，周五前把第 3 节初稿和消融表一起发你。' },
+  { tone:'正式', text:'Thank you for the reminder. I will share the Section 3 draft with the ablation table by Friday.', zh:'谢谢提醒，周五前我会把第 3 节初稿连同消融表发给你。' },
+  { tone:'争取时间', text:'Section 3 will be ready by Friday. The ablation table needs one more run — can I send it Monday?', zh:'第 3 节周五能给；消融表还要再跑一轮，周一发可以吗？' }
+];
+const lossNow = () => (0.5 - train.p * 0.00213).toFixed(3);
+const about = k => k === 'progress'
+  ? `现在 ${Math.floor(train.p)}%，loss ${lossNow()}。\n按现在的速度大约还要 2 小时 10 分。\n想让我盯着、跑完告诉你，点“盯着它”。`
+  : TEXT[{ chart:'chart', formula:'formula', code:'codeE', error:'fix', chat:'chatSum', paper:'lookup' }[k]] || TEXT.regE;
+
+/* ---------- 唤起 / 收起 ---------- */
+function summon() {
+  if (stage.classList.contains('summoned')) return;
+  hush('你唤起了小助手');
+  closePage();
+  stage.classList.add('summoned');
+  syncContext(); avoid();
+  setTimeout(() => inp.focus({ preventScroll:true }), 60);
+}
+function dismiss() {
+  strm++;
+  stage.classList.remove('summoned', 'region', 'busy', 'direct');
+  clearRegion(); clearKept(); extras.length = 0; hideCard(); setAgent(false); chatMode = false; $('chatChip').classList.remove('on'); $('plusMenu').classList.remove('show');
+  inp.value = ''; inp.blur(); syncContext(); onType();
+}
+function toggle() { stage.classList.contains('summoned') ? dismiss() : summon(); }
+function reset() {
+  scn++; wr++; hush(''); ctxReset(); dismiss(); closePage(); setSel(false); setCaret(false);
+  $('sel').textContent = ORIG; $('chatText').textContent = '';
+  document.querySelectorAll('.pinned, .wmark, .flashbox, .ghost').forEach(n => n.remove()); hideToast();
+  barMoved = false; Object.assign(bar.style, { left:'', top:'', marginLeft:'' });
+  tasks.length = 0; saved.length = 0; answerN = 0; for (const k in remembered) delete remembered[k];
+  Object.assign(train, { p:31, speed:.12, state:'run' }); renderTrain(); renderIsland();
+}
+
+function setSel(on) { hasSel = on; $('sel').classList.toggle('on', on); $('selBtn').classList.toggle('on', on); syncContext(); avoid(); }
+function setCaret(on) { caret = on; $('chatIn').classList.toggle('focus', on); $('caretBtn').classList.toggle('on', on); syncContext(); }
+function hintText() {
+  if (chatMode) return me().name + '只回你一句：说出来并出一行字 · 不进记录';
+  const n = kept.length + (region ? 1 : 0);
+  return n >= 2 ? `一起问这 ${n} 块，或点“一起对比”` : region ? '按 Enter 执行第一个按钮，或直接提问' : kept.length ? '再拖一个框，或直接提问'
+    : extras.length ? '就这些内容提问' : hasSel ? '对选中的这句话：' : caret ? '说要写什么，结果会打进光标处'
+    : '拖框 · Shift+拖 多框 · Ctrl 透视 · 双击 Alt+Q 直达';
+}
+/* 指令条里的上下文标签：留下的框、当前的框 / 选中文字、文件 / 剪贴板、光标位置，各自可以去掉 */
+function syncContext() {
+  const chips = [];
+  kept.forEach((k, i) => chips.push([NUM[i] + ' ' + KIND[k.kind].name, 'k' + i]));
+  if (region) chips.push([(kept.length ? NUM[kept.length] + ' ' : '框选 · ') + KIND[region.kind || 'any'].name, 'r']);
+  else if (hasSel && !kept.length) chips.push(['选中 ' + $('sel').textContent.length + ' 字符', 's']);
+  extras.forEach((e, i) => chips.push([e.t === 'file' ? e.name : '剪贴板 · 最近 3 条', 'e' + i]));
+  if (caret) chips.push(['光标 · 聊天输入框', 'c']);
+  $('ctxs').innerHTML = chips.map(c => `<span class="ctx show" title="${esc(c[0])}"><span>${esc(c[0])}</span><button data-x="${c[1]}" title="去掉">✕</button></span>`).join('');
+  bar.classList.toggle('crowd', chips.length >= 2);
+  const show = (cls, on) => document.querySelectorAll(cls).forEach(b => b.style.display = on ? '' : 'none');
+  show('.selonly', hasSel && !region && !kept.length);
+  show('.chatonly', chatMode);
+  show('.fileonly', extras.some(e => e.t === 'file')); show('.cliponly', extras.some(e => e.t === 'clip'));
+  $('hint').textContent = hintText();
+  const any = region || kept.length || hasSel || extras.length;
+  inp.placeholder = chatMode ? '跟' + me().name + '说一句…' : any ? '就这些内容问点什么…' : caret ? '想写什么？比如“跟她说周五前给初稿”' : '问点什么，或在屏幕上拖一个框…';
+}
+
+/* ---------- 框选 ---------- */
+function showRegion(r, dragging) {
+  region = r; stage.classList.add('region');
+  frame.classList.toggle('drag', !!dragging);
+  Object.assign(frame.style, { display:'block', left:r.x + 'px', top:r.y + 'px', width:r.w + 'px', height:r.h + 'px' });
+  $('sz').textContent = Math.round(r.w * 1.63) + ' × ' + Math.round(r.h * 1.63);
+}
+function clearRegion() {
+  region = null; stage.classList.remove('region');
+  frame.style.display = 'none'; $('selbar').classList.remove('show'); $('tbar').classList.remove('show'); $('wbar').classList.remove('show');
+  $('trans').style.display = 'none'; syncContext(); avoid();
+}
+/* 指令条挡住了要看的内容时自己让到下面；手动拖过就不再自动动 */
+function avoid() {
+  if (barMoved) return;
+  const a = anchorRect(), bx = W / 2 - 270, bw = 540, bt = 48, bh = bar.offsetHeight;
+  const hit = a && stage.classList.contains('summoned') && a.x < bx + bw && a.x + a.w > bx && a.y < bt + bh + 6;
+  bar.style.top = hit ? (H - 38 - bh - 16) + 'px' : '';
+}
+function placeBelow(el, r, w) {
+  el.classList.add('show');
+  const bw = w || el.offsetWidth, bh = el.offsetHeight;
+  let y = r.y + r.h + 8; if (y + bh > H - 44) y = r.y - bh - 8; if (y < 44) y = r.y + 8;
+  el.style.left = clamp(r.x + r.w / 2 - bw / 2, 10, W - bw - 10) + 'px'; el.style.top = y + 'px';
+}
+function commitRegion() {
+  region.kind = detect(region); avoid(); hideCard();
+  $('tbar').classList.remove('show'); $('wbar').classList.remove('show'); $('trans').style.display = 'none';
+  renderSelbar(); placeBelow($('selbar'), region); syncContext();
+}
+/* 直达：没有工具条，松手就执行这类内容上次用的动作 */
+function directCommit() { region.kind = detect(region); syncContext(); runAct(ordered(region.kind)[0]); }
+
+let drag = null;
+ov.addEventListener('mousedown', e => {
+  if (!stage.classList.contains('summoned') || e.target.closest('.plate')) return;
+  if (e.shiftKey && region && !isDirect()) keepRegion();
+  const s = stage.getBoundingClientRect(); drag = { x:e.clientX - s.left, y:e.clientY - s.top, moved:false };
+  e.preventDefault();
+});
+window.addEventListener('mousemove', e => {
+  if (!drag) return;
+  const s = stage.getBoundingClientRect(), x = clamp(e.clientX - s.left, 0, W), y = clamp(e.clientY - s.top, 0, H);
+  if (!drag.moved && Math.abs(x - drag.x) + Math.abs(y - drag.y) < 6) return;
+  if (!drag.moved) { drag.moved = true; clearRegion(); hideCard(); }
+  showRegion({ x:Math.min(x, drag.x), y:Math.min(y, drag.y), w:Math.abs(x - drag.x), h:Math.abs(y - drag.y) }, true);
+});
+window.addEventListener('mouseup', () => {
+  if (!drag) return; const d = drag; drag = null;
+  if (!d.moved) return;
+  if (region.w < 24 || region.h < 16) { clearRegion(); return; }
+  if (isDirect()) directCommit(); else { commitRegion(); inp.focus({ preventScroll:true }); }
+});
+
+/* ---------- v2：认内容、多块、光标、直达 ---------- */
+function detect(r) {
+  const acc = {}; let best = 'any', bs = .12;
+  ZONES.forEach(([id, k]) => {
+    const z = rel($(id)), ox = Math.min(r.x + r.w, z.x + z.w) - Math.max(r.x, z.x), oy = Math.min(r.y + r.h, z.y + z.h) - Math.max(r.y, z.y);
+    if (ox > 0 && oy > 0) acc[k] = (acc[k] || 0) + ox * oy;
+  });
+  for (const k in acc) { const v = acc[k] / (r.w * r.h); if (v > bs) { bs = v; best = k; } }
+  return best;
+}
+function ordered(kind) { const a = KIND[kind].acts.slice(), r = remembered[kind]; if (r && a.includes(r)) { a.splice(a.indexOf(r), 1); a.unshift(r); } return a; }
+function primary() { return kept.length ? 'compare' : ordered(region.kind)[0]; }
+function renderSelbar() {
+  const acts = ordered(region.kind); if (kept.length) acts.unshift('compare');
+  $('selbar').innerHTML = `<span class="kindtag">${KIND[region.kind].name}</span>` +
+    acts.map((a, i) => `<button class="act${i ? '' : ' first'}" data-do="${a}">${ACT[a]}${i ? '' : '<i>↵</i>'}</button>`).join('') +
+    `<span class="sep"></span>` +
+    (acts.includes('watch') ? '' : `<button class="act" data-do="watch" title="这块有变化、出现某个词或数字到了，就在岛旁通知你">盯着</button>`) +
+    `<button class="act" data-do="more" title="留下这一块，再框一块一起问（也可以按住 Shift 直接拖）">＋ 再框</button>` +
+    `<button class="act x" data-do="clear" title="取消选区">✕</button>`;
+}
+function runAct(a) {
+  const k = region ? region.kind : 'text', s = SAY[a];
+  if (region && KIND[k].acts.includes(a)) remembered[k] = a;
+  if (s) answer(s[0], srcLabel(), '', s[1] ? TEXT[s[1]] : about(k));
+  else if (a === 'translate') doTranslate();
+  else if (a === 'related') dispatch('找相关工作：Sparse Routing for Long-Context Retrieval', '搜索', '网络');
+  else if (a === 'fixAgent') toAgent("修好这个报错：No module named 'faiss'");
+  else if (a === 'watch') openWatch();
+  else if (a === 'reply') showReplies();
+  else if (a === 'more') keepRegion();
+  else if (a === 'clear') clearRegion();
+}
+/* 多块：当前这块留下来，变成带编号的虚线框 */
+function keepRegion() {
+  if (!region) return;
+  const k = { x:region.x, y:region.y, w:region.w, h:region.h, kind:region.kind || detect(region) };
+  k.el = document.createElement('div'); k.el.className = 'kept';
+  Object.assign(k.el.style, { left:k.x + 'px', top:k.y + 'px', width:k.w + 'px', height:k.h + 'px' });
+  ov.insertBefore(k.el, frame.nextSibling); kept.push(k); renumber();
+  hideCard(); clearRegion(); inp.focus({ preventScroll:true });
+}
+function renumber() { kept.forEach((k, i) => k.el.innerHTML = `<span>${NUM[i]} ${KIND[k.kind].name}</span>`); }
+function clearKept() { kept.forEach(k => k.el.remove()); kept.length = 0; }
+function addExtra(e) { if (!extras.some(x => x.t === e.t && x.name === e.name)) extras.push(e); hideCard(); syncContext(); inp.focus({ preventScroll:true }); }
+/* 写到光标处：把焦点还给原来的输入框，把结果打进去，小助手自己收起；只填不发 */
+async function writeAtCaret(text) {
+  const my = ++wr; dismiss();
+  const el = $('chatText'), base = el.textContent ? el.textContent + ' ' : '';
+  for (let i = 2; i < text.length + 2; i += 2) { el.textContent = base + text.slice(0, i); await wait(12); if (my !== wr) return; }
+}
+function showReplies() {
+  strm++; $('selbar').classList.remove('show'); stage.classList.remove('busy');
+  cardAnchor = anchorRect(); card.manual = false; turns = 1;
+  $('cKind').textContent = '回复草稿'; $('cSrc').textContent = '聊天 · Mara · 点一条就填进输入框';
+  $('cRep').style.display = 'none'; $('cWrite').style.display = 'none'; $('cSave').textContent = '保存';
+  $('cBody').innerHTML = REPLIES.map((r, i) => `<button class="opt" data-rep="${i}"><b>${r.tone}</b>${esc(r.text)}<em>${r.zh}</em></button>`).join('');
+  card.classList.remove('mini'); card.classList.add('show'); placeCard();
+}
+const isDirect = () => stage.classList.contains('direct');
+function setDirect(on) { stage.classList.toggle('direct', on); if (on) { setAgent(false); inp.blur(); } }
+function toAgent(text) { setDirect(false); $('selbar').classList.remove('show'); inp.value = text; onType(); setAgent(true); inp.focus({ preventScroll:true }); }
+
+/* ---------- 回答卡 ---------- */
+function anchorRect() { return region || kept[kept.length - 1] || (hasSel ? rel($('sel')) : null); }
+function placeCard() {
+  if (card.manual) return;
+  const a = cardAnchor, cw = 350, ch = card.offsetHeight; let x, y;
+  if (!a || opt.pos === 'top') {
+    /* 跟着指令条走：条在上面就贴在它下面，条被拖到/让到下面就贴在它上面 */
+    x = clamp(bar.offsetLeft + bar.offsetWidth / 2 - cw / 2, 10, W - cw - 10);
+    y = bar.offsetTop + bar.offsetHeight + 8; if (y + ch > H - 44) y = bar.offsetTop - ch - 8;
+  }
+  else {
+    x = a.x + a.w + 12; y = a.y;
+    if (x + cw > W - 10) x = a.x - cw - 12;
+    if (x < 10) { x = clamp(a.x, 10, W - cw - 10); y = a.y + a.h + 12; }
+  }
+  card.style.left = x + 'px'; card.style.top = clamp(y, 44, Math.max(44, H - ch - 44)) + 'px';
+}
+function hideCard() { card.manual = false; card.classList.remove('show', 'mini'); $('cBody').innerHTML = ''; turns = 0; cardAnchor = null; stage.classList.remove('busy'); }
+async function answer(kind, src, question, text) {
+  const my = ++strm;
+  if (!card.classList.contains('show')) { cardAnchor = anchorRect(); $('cSave').textContent = '保存'; }
+  $('cKind').textContent = kind; $('cSrc').textContent = src; card.classList.remove('mini');
+  $('cRep').style.display = (kind === '翻译' && !region && hasSel) ? '' : 'none';
+  $('cWrite').style.display = caret ? '' : 'none';
+  $('selbar').classList.remove('show'); $('wbar').classList.remove('show');
+  const body = $('cBody');
+  if (question) { const q = document.createElement('div'); q.className = 'turn-q'; q.textContent = question; body.appendChild(q); }
+  const a = document.createElement('div'); a.className = 'turn-a wait'; body.appendChild(a);
+  while (body.children.length > 4) body.removeChild(body.firstChild);
+  turns++; card.classList.add('show'); placeCard();
+  stage.classList.add('busy');
+  await wait(520); if (my !== strm) return;
+  for (let i = 0; i < text.length; i += 2) {
+    a.textContent = text.slice(0, i + 2); if (i % 12 === 0) placeCard();
+    await wait(16); if (my !== strm) return;
+  }
+  a.classList.remove('wait'); placeCard(); stage.classList.remove('busy');
+  /* 回答不念：你正看着它，念出来比看慢 */
+  logV('skip', kind + '：' + text.slice(0, 20).replace(/\n/g, ' ') + '…', '回答不念 · 你正看着它');
+}
+const srcLabel = () => {
+  const n = kept.length + (region ? 1 : 0);
+  return n >= 2 ? n + ' 块内容' : region ? '框选 · ' + KIND[region.kind || 'any'].name : kept.length ? '框选 · ' + KIND[kept[0].kind].name
+    : extras.length ? (extras[0].t === 'file' ? extras[0].name : '剪贴板') : hasSel ? '选中文字' : caret ? '光标处' : '临时对话';
+};
+
+function doTranslate() {
+  if (region) {
+    const k = region.kind || 'any', dark = k === 'code' || k === 'error' || k === 'progress';
+    const t = $('trans'); t.className = 'trans ' + (dark ? 'dark' : 'light');
+    t.textContent = TEXT[{ code:'regD', error:'errZh', chat:'chatZh', paper:'titleZh' }[k]] || TEXT.regL;
+    t.style.whiteSpace = (dark || k === 'chat') ? 'pre-wrap' : 'normal';
+    Object.assign(t.style, { display:'block', opacity:1, left:region.x + 'px', top:region.y + 'px', width:region.w + 'px', height:region.h + 'px' });
+    $('selbar').classList.remove('show'); hideCard();
+    setTb('show'); placeBelow($('tbar'), region);
+  } else if (hasSel) answer('翻译', '选中文字 · 英 → 中', '', TEXT.selT);
+}
+function setTb(v) { document.querySelectorAll('#tbar [data-tb]').forEach(b => b.classList.toggle('on', b.dataset.tb === v)); }
+function doExplain() { answer('解释', srcLabel(), '', region ? about(region.kind) : TEXT.selE); }
+function ask(q) {
+  const nReg = kept.length + (region ? 1 : 0), f = extras.find(e => e.t === 'file'), c = extras.find(e => e.t === 'clip');
+  const chat = () => TEXT.chat[answerN++ % TEXT.chat.length];
+  let kind = '回答', t;
+  if (turns > 0) t = chat();
+  else if (nReg >= 2) { kind = '对比'; t = TEXT.multi; }
+  else if (nReg === 1) t = about((region || kept[0]).kind);
+  else if (f) t = TEXT.file.replace('{f}', f.name);
+  else if (c) t = TEXT.clip;
+  else if (hasSel) t = TEXT.selE;
+  else if (caret) { kind = '草稿'; t = TEXT.draft; }
+  else { kind = '临时对话'; t = chat(); }
+  answer(kind, srcLabel(), q, t);
+}
+
+$('selbar').addEventListener('click', e => { const b = e.target.closest('[data-do]'); if (b) runAct(b.dataset.do); });
+$('tbar').addEventListener('click', e => {
+  const d = e.target.dataset.tb; if (!d) return;
+  if (d === 'show' || d === 'orig') { $('trans').style.opacity = d === 'show' ? 1 : 0; setTb(d); }
+  if (d === 'copy') { e.target.textContent = '已复制'; setTimeout(() => e.target.textContent = '复制', 900); }
+  if (d === 're' || d === 'close') clearRegion();
+});
+$('chips').addEventListener('click', e => {
+  const q = e.target.dataset.q; if (!q) return;
+  if (q === 'translate') doTranslate();
+  if (q === 'explain') doExplain();
+  if (q === 'sum') answer('总结', '选中文字', '', TEXT.selS);
+  if (q === 'fsum') { const f = extras.find(x => x.t === 'file'); answer('总结', f.name, '', TEXT.file.replace('{f}', f.name)); }
+  if (q === 'clip') answer('整理', '剪贴板 · 最近 3 条', '', TEXT.clip);
+});
+$('ctxs').addEventListener('click', e => {
+  const x = e.target.dataset.x; if (!x) return;
+  hideCard();
+  if (x[0] === 'k') { kept.splice(+x.slice(1), 1)[0].el.remove(); renumber(); if (region) renderSelbar(); }
+  else if (x === 'r') clearRegion();
+  else if (x === 's') setSel(false);
+  else if (x[0] === 'e') extras.splice(+x.slice(1), 1);
+  else if (x === 'c') setCaret(false);
+  syncContext();
+});
+$('cClose').onclick = () => { strm++; hideCard(); };
+$('cCopy').onclick = e => { e.target.textContent = '已复制'; setTimeout(() => e.target.textContent = '复制', 900); };
+$('cSave').onclick = e => {
+  if (e.target.textContent !== '保存') return;
+  const a = [...document.querySelectorAll('#cBody .turn-a')].pop();
+  saved.unshift({ kind:$('cKind').textContent, text:a ? a.textContent : '', src:$('cSrc').textContent });
+  e.target.textContent = '已保存 ✓'; renderPage();
+};
+const lastAnswer = () => { const a = [...document.querySelectorAll('#cBody .turn-a')].pop(); return a ? a.textContent : ''; };
+$('cMini').onclick = () => card.classList.toggle('mini');
+$('cHead').ondblclick = e => { if (e.target.closest('button')) return; card.manual = false; placeCard(); };
+$('cRep').onclick = () => { $('sel').textContent = lastAnswer(); strm++; hideCard(); };
+function pin() {
+  const n = document.createElement('div'); n.className = 'plate pinned';
+  n.innerHTML = `<div class="c-head"><span class="grip">⠿</span><b>${$('cKind').textContent}</b><span>已钉住</span><button class="act x" data-n="mini" title="收成一行">–</button><button class="act x" data-n="x" title="取下">✕</button></div><div class="n-body"></div>`;
+  n.querySelector('.n-body').textContent = lastAnswer();
+  n.style.left = card.style.left; n.style.top = card.style.top;
+  n.addEventListener('click', e => { const d = e.target.dataset.n; if (d === 'mini') n.classList.toggle('mini'); if (d === 'x') n.remove(); });
+  stage.appendChild(n); draggable(n, n.querySelector('.c-head'));
+  strm++; hideCard();
+}
+$('cPin').onclick = pin;
+function draggable(el, handle, moved) {
+  handle.addEventListener('mousedown', e => {
+    if (e.target.closest('button,input,.pick,.ctx')) return;
+    const s = stage.getBoundingClientRect(), r = rel(el), ox = e.clientX - s.left - r.x, oy = e.clientY - s.top - r.y;
+    e.preventDefault(); e.stopPropagation(); stage.classList.add('dragging');
+    const mv = ev => {
+      el.style.marginLeft = '0';
+      el.style.left = clamp(ev.clientX - s.left - ox, 4, W - r.w - 4) + 'px';
+      el.style.top = clamp(ev.clientY - s.top - oy, 4, H - 34) + 'px';
+      if (moved) moved();
+    };
+    const up = () => { window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); stage.classList.remove('dragging'); };
+    window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
+  });
+}
+draggable(card, $('cHead'), () => card.manual = true);
+draggable(bar, bar.querySelector('.b-row'), () => barMoved = true);
+bar.querySelector('.grip').ondblclick = () => { barMoved = false; Object.assign(bar.style, { left:'', top:'', marginLeft:'' }); avoid(); };
+document.addEventListener('keydown', e => { if (e.key === 'Control') stage.classList.add('peek'); });
+document.addEventListener('keyup', e => { if (e.key === 'Control') stage.classList.remove('peek'); });
+window.addEventListener('blur', () => stage.classList.remove('peek'));
+$('cAgent').onclick = () => toAgent('接着上面这段回答，帮我落到项目里');
+$('cWrite').onclick = () => writeAtCaret(lastAnswer());
+$('cBody').addEventListener('click', e => {
+  const o = e.target.closest('.opt'); if (!o) return; const r = REPLIES[+o.dataset.rep];
+  if (caret) writeAtCaret(r.text); else o.querySelector('em').textContent = '已复制 · 光标不在输入框里，所以没有直接填';
+});
+
+/* ---------- 指令条 ---------- */
+const TIMER = /(\d+)\s*(秒|分钟|小时)后?.*?提醒我?(.*)/;
+function onType() {
+  const v = inp.value.trim();
+  $('send').classList.toggle('go', !!v);
+  $('agentChip').classList.toggle('suggest', !agentOpen && /^(帮我|请帮|替我|@)/.test(v));
+  $('hint').textContent = TIMER.test(v) && !agentOpen ? '↵ 设成提醒，到点在岛旁通知你' : !agentOpen && !chatMode && plainCtx() && smallTalk(v) ? '↵ ' + me().name + '回你一句 · 不开回答卡，不进记录' : hintText();
+}
+function setAgent(on) { agentOpen = on; $('agentRow').classList.toggle('show', on); $('agentChip').classList.toggle('on', on); onType(); if (card.classList.contains('show')) placeCard(); }
+function submit() {
+  const v = inp.value.trim();
+  if (agentOpen) { dispatch(v || '把这篇论文的相关工作整理成对比表'); return; }
+  if (!v) { if (region && $('selbar').classList.contains('show')) runAct(primary()); return; }
+  const tm = v.match(TIMER); if (tm) { addTimer(tm); return; }
+  if (chatMode || (plainCtx() && smallTalk(v))) { inp.value = ''; chatSay(v); return; }
+  inp.value = ''; onType(); ask(v);
+}
+inp.addEventListener('input', onType);
+inp.addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); submit(); }
+  if (e.key === 'Tab') { e.preventDefault(); setAgent(!agentOpen); }
+});
+$('send').onclick = submit; $('dispatch').onclick = submit;
+$('agentChip').onclick = () => { setAgent(!agentOpen); inp.focus(); };
+document.querySelectorAll('.pick').forEach(p => p.addEventListener('click', e => {
+  if (e.target.tagName !== 'BUTTON') return; p.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === e.target));
+}));
+
+/* ---------- 派给 Agent ---------- */
+function dispatch(title, ex, pj) {
+  const exec = ex || $('execPick').querySelector('.on').textContent, proj = pj || $('projPick').querySelector('.on').textContent;
+  const b = rel(bar); dismiss();
+  flyFrom(b, () => { tasks.push({ title, exec, proj, p:4, state:'run', asked:!!ex || tasks.some(t => !t.kind), step:ex ? '正在搜索…' : '正在读取项目…' }); renderIsland(); react('ack', { head:'交出去了', sub:exec + (proj ? ' · ' + proj : '') }); });
+}
+/* 从屏幕上的某一块缩成一枚小圆，飞到岛旁 */
+function flyFrom(b, done) {
+  const fly = $('fly');
+  Object.assign(fly.style, { display:'block', transition:'none', left:b.x + 'px', top:b.y + 'px', width:b.w + 'px', height:b.h + 'px', borderRadius:'18px', opacity:1 });
+  fly.offsetWidth; fly.style.transition = '';
+  const tx = W / 2 + 95 + 6 + 36 + Math.min(tasks.length, 4) * 28;
+  Object.assign(fly.style, { left:tx + 'px', top:'8px', width:'30px', height:'30px', borderRadius:'15px', opacity:.2 });
+  setTimeout(() => { fly.style.display = 'none'; done(); }, 440);
+}
+const STEPS = ['正在读取项目…', '在查相关文件', '正在整理内容', '写入结果', '检查一遍'];
+setInterval(() => {
+  let ch = false;
+  if (train.state === 'run') { train.p = Math.min(100, train.p + train.speed); if (train.p >= 100) train.state = 'done'; renderTrain(); }
+  tasks.forEach(t => {
+    /* v3：等确认的任务没人理，隔一阵只再提一次（原型里 14 秒，真实是几分钟） */
+    if (t.state === 'ask' && t.askAt && !t.nagged && !away && !busyCtx && !held.some(o => o.task === t) && Date.now() - t.askAt > 14000) {
+      t.nagged = true; const n = nick(t);
+      react('ask_again', { head:n + ' · 还在等你确认', sub:'想运行 pip install pandas', kind:'ask', task:t });
+    }
+    if (t.state !== 'run') return;
+    if (t.kind === 'read') return;
+    if (t.kind === 'watch' && !t.live) return;
+    ch = true;
+    if (t.kind === 'watch') {                       /* 原型里只有终端那条进度真的会动 */
+      t.p = train.p; t.step = `现在 ${Math.floor(train.p)}% · loss ${lossNow()}`;
+      const hit = t.w === 'change' ? train.p - t.p0 >= 1 : t.w === 'num' ? train.p >= (parseFloat(t.v) || 90) : train.state === 'done';
+      if (hit) fire(t, t.w === 'change' ? '画面变了' : t.w === 'num' ? `到 ${Math.floor(train.p)}% 了` : '训练跑完了', '终端 · loss ' + lossNow());
+      return;
+    }
+    if (t.kind === 'timer') {
+      t.p = Math.min(100, t.p + 5); const left = Math.round(t.secs * (1 - t.p / 100));
+      t.step = `还剩 ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}（演示里加速了）`;
+      if (t.p >= 100) fire(t, '到点了', t.title);
+      return;
+    }
+    t.p = Math.min(100, t.p + 3 + Math.random() * 3); t.step = STEPS[Math.min(4, Math.floor(t.p / 21))];
+    if (!t.asked && t.p >= 46) {
+      t.asked = true; t.state = 'ask'; t.step = '想运行：pip install pandas'; t.askAt = Date.now(); const n = nick(t);
+      react('ask', { head:n + ' · 等你确认', sub:'想运行 pip install pandas', kind:'ask', task:t });
+    }
+    if (t.p >= 100) {
+      t.state = 'done'; t.step = '完成 · 已生成 related-work.md'; const n = nick(t);
+      react('done', { head:n + ' · 做完了', sub:'已生成 related-work.md', kind:'ok', task:t });
+    }
+  });
+  if (ch) renderIsland();
+}, 520);
+const ring = (t, r) => { const c = 2 * Math.PI * r, s = r + 2; return `<svg viewBox="0 0 ${s * 2} ${s * 2}"><circle class="tr" cx="${s}" cy="${s}" r="${r}"/><circle class="pr" cx="${s}" cy="${s}" r="${r}" stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - t.p / 100)}"/></svg>`; };
+const tkHtml = (t, r) => `<span class="tk ${t.state}">${ring(t, r)}${t.state === 'done' ? '✓' : (t.icon || t.exec[0])}</span>`;
+function renderIsland() {
+  const o = $('orbs'), show = tasks.slice(-4);
+  o.innerHTML = show.map(t => tkHtml(t, 10.5)).join('') + (tasks.length > 4 ? `<span class="more">+${tasks.length - 4}</span>` : '');
+  $('faceN').textContent = held.length; $('faceN').title = '有 ' + held.length + ' 件事攒着没说'; $('faceN').style.display = held.length ? '' : 'none';
+  o.classList.toggle('has', tasks.length > 0);
+  renderPage();
+}
+
+/* ---------- v2：盯着、提醒、通知 ---------- */
+function renderTrain() {
+  const p = Math.floor(train.p), n = Math.round(p / 5);
+  $('tl1').textContent = train.state === 'done' ? `done · 10/10 epochs · loss ${lossNow()} · saved ckpt/final.pt` : `epoch ${Math.min(10, Math.floor(p / 10) + 1)}/10 · step ${p * 60}/6000 · loss ${lossNow()}`;
+  $('tl2').textContent = '[' + '█'.repeat(n) + '░'.repeat(20 - n) + '] ' + p + '%';
+}
+function syncW() {
+  const w = $('wPick').querySelector('.on').dataset.w, i = $('wVal');
+  i.style.display = (w === 'text' || w === 'num') ? '' : 'none'; i.placeholder = w === 'num' ? '90' : 'done';
+}
+function openWatch() {
+  $('selbar').classList.remove('show'); $('tbar').classList.remove('show'); $('trans').style.display = 'none'; hideCard();
+  const d = region.kind === 'progress' ? 'done' : 'change';
+  $('wPick').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.w === d));
+  $('wVal').value = ''; syncW(); placeBelow($('wbar'), region);
+}
+function startWatch() {
+  if (!region) return;
+  const w = $('wPick').querySelector('.on').dataset.w, v = $('wVal').value.trim(), k = region.kind || 'any';
+  const cond = w === 'done' ? '跑完或报错' : w === 'change' ? '有变化' : w === 'text' ? `出现“${v || 'done'}”` : `数字 ≥ ${v || 90}`;
+  const r = { x:region.x, y:region.y, w:region.w, h:region.h };
+  const mark = document.createElement('div'); mark.className = 'wmark'; mark.innerHTML = '<span>盯着中</span>';
+  Object.assign(mark.style, { left:r.x + 'px', top:r.y + 'px', width:r.w + 'px', height:r.h + 'px' });
+  stage.insertBefore(mark, ov);
+  dismiss();
+  flyFrom(r, () => {
+    tasks.push({ kind:'watch', icon:'◉', title:KIND[k].name + '：' + cond, exec:'盯', proj:WHERE[k], src:'盯着 · ' + WHERE[k], p:k === 'progress' ? train.p : 0, p0:train.p, state:'run', asked:true, step:'还没动静', live:k === 'progress', w, v, r, mark });
+    renderIsland(); react('ack', { head:'开始盯着', sub:cond });
+  });
+}
+function addTimer(tm) {
+  const secs = +tm[1] * { 秒:1, 分钟:60, 小时:3600 }[tm[2]], what = tm[3].trim() || '时间到了';
+  const b = rel(bar); dismiss();
+  flyFrom(b, () => {
+    tasks.push({ kind:'timer', icon:'时', title:what, exec:'提醒', proj:'', src:`提醒 · ${tm[1]} ${tm[2]}后`, p:0, secs, state:'run', asked:true, step:'' }); renderIsland();
+    react('ack', { head:'提醒已设', sub:tm[1] + ' ' + tm[2] + '后' });
+  });
+}
+/* 条件达成：小圆变绿，小脸向右伸出一行字，几秒后收回。岛自己那一行不动。
+   v4：它开口时，这行字最前面是它说的那句（角色的颜色），后面才是内容 */
+let toastT = null, toastTask = null;
+function fire(t, head, tail) {
+  t.state = 'done'; t.p = 100; t.step = head + ' · ' + tail; if (t.mark) t.mark.remove();
+  react(t.kind === 'timer' ? 'timer' : 'watch', { head, sub:tail, kind:'ok', task:t });
+}
+function showToast(o, quip) {
+  const T = $('toast'), t = o.task || null;
+  const content = [o.head, o.sub].filter(Boolean).join(' · ') + (o.more ? ` · 还有 ${o.more} 件` : '');
+  toastTask = t;
+  $('toastHead').textContent = quip ? o.line : o.head; $('toastHead').classList.toggle('q', !!quip);
+  $('toastSub').textContent = quip ? content : (o.sub || ''); $('toastSub').title = content;
+  T.classList.remove('ok', 'ask', 'say', 'bad', 'long'); T.classList.add(o.kind || 'say');
+  $('toastYes').style.display = o.kind === 'ask' && t && t.state === 'ask' ? '' : 'none';
+  $('toastSee').style.display = (t && (t.r || t.state === 'ask')) || o.page ? '' : 'none';
+  $('toastOk').style.display = o.head && !(o.reply && !t) ? '' : 'none';          /* 纯搭话不用你点 */
+  const f = rel($('face')), r = rel($('orbs'));
+  T.style.left = (tasks.length ? r.x + Math.max(r.w, 30) + 6 : f.x + f.w + 6) + 'px';
+  T.classList.add('show'); clearTimeout(toastT); if (!quip) toastT = setTimeout(hideToast, 8000);
+}
+function hideToast() { $('toast').classList.remove('show', 'speaking'); clearTimeout(toastT); }
+function flash(r) {
+  const f = document.createElement('div'); f.className = 'flashbox';
+  Object.assign(f.style, { left:(r.x - 3) + 'px', top:(r.y - 3) + 'px', width:(r.w + 6) + 'px', height:(r.h + 6) + 'px' });
+  stage.appendChild(f); setTimeout(() => f.remove(), 1700);
+}
+$('toastSee').onclick = () => { const t = toastTask; hush('你点了“看一眼”'); hideToast(); if (t && t.r) flash(t.r); else openPage('run'); };
+$('toastYes').onclick = () => { const t = toastTask; hush('你点了“允许”'); hideToast(); if (t) allow(t); };
+$('toastOk').onclick = () => { hush('你点了“' + $('toastOk').textContent + '”'); hideToast(); };
+function allow(t) { t.state = 'run'; t.step = '继续中…'; renderIsland(); }
+
+/* ---------- v4：一个角色 ----------
+   所有“可以说一句”的事都走 react()：它决定这句 说 / 不说 / 攒着，原因记到舞台下面的记录里。
+   嘴里只有反应，内容在那行字上。固定台词是提前配好的录音（台词本），所以开口不用等、不联网。
+   你戳它、你跟它说话走 reply()：一定回。 */
+const BOOK = /*BOOK-START*/{
+"characters": {
+"sun": { "name": "损友", "tag": "嘴欠，爱挤兑你，关键时候靠得住", "speaker": "voc_dsyduhqjvpad", "voice": "叶修2", "color": "#F0B54A", "talk": 3, "rate": 1, "cares": ["work", "gear", "music", "body", "day"],
+ "lines": {
+  "ask": ["又来要权限了，你看一眼。", "那边停着等你点头呢。"],
+  "ask_again": ["还等着呢，您倒是点啊。"],
+  "fail": ["完了，那边翻车了。", "得，又挂了。"],
+  "done": ["哟，居然做完了。", "行了，搞定了。"],
+  "watch": ["你盯的那个，有动静了。", "来了来了，快看。"],
+  "timer": ["到点了，别装没听见。", "时间到，该干嘛干嘛。"],
+  "same_error": ["第三次了，要不咱换个思路？", "又是它，你俩挺有缘啊。"],
+  "streak": ["可以啊，今天手感不错。"],
+  "ack": ["得嘞，我盯着。", "行，交给我。"],
+  "quota_low": ["额度快见底了，省着点花。", "就剩一成了，悠着点。"],
+  "quota_back": ["额度回来了，接着造。"],
+  "battery": ["鼠标快没电了，别怪我没说。", "鼠标要歇菜了。"],
+  "phones": ["戴上了？那我可敞开说了。"],
+  "file_in": ["手机那边扔过来点东西。", "有文件，接着。"],
+  "cpu_hot": ["风扇都快起飞了，谁在跑？"],
+  "music_loop": ["又是这首？第五遍了。", "这歌是欠你钱吗？"],
+  "music_new": ["哟，换口味了。", "这首还行。"],
+  "late": ["一点了，您是不打算睡了？", "还写呢？头发不要了？"],
+  "sit": ["俩小时没动了，屁股不麻吗？", "起来走走，椅子都烦你了。"],
+  "morning": ["哟，来了？今天接着干。", "早啊，昨天那摊还等着呢。"],
+  "off": ["收工收工，明天再说。", "行了，今天就到这儿。"],
+  "focus_on": ["行，我闭嘴，到点叫你。"],
+  "focus_off": ["到点了，歇会儿吧。", "时间到，喘口气。"],
+  "noted": ["记下了，明早跟你说。"],
+  "note": ["你昨晚留了句话，自己看。"],
+  "back": ["回来了？有事儿等你。", "可算回来了，攒了点事儿。"],
+  "free": ["忙完了？有事儿跟你说。", "刚才没敢吵你，有个事儿。"],
+  "poke": ["干嘛？", "有事说事。", "怎么着？"],
+  "poke_more": ["戳上瘾了是吧？", "再戳收费了啊。"],
+  "poke_mad": ["别戳了！干活去！", "手欠是吧？"],
+  "poke_busy": ["别催，还跑着呢。", "急什么，正干着呢。"],
+  "poke_sleepy": ["大半夜的，戳什么戳。"],
+  "poke_focus": ["不是要专心吗？"],
+  "c_hello": ["在呢，说。", "一直在，怎么了？"],
+  "c_tired": ["累就歇会儿，活儿又跑不了。", "谁让你熬夜的。"],
+  "c_bug": ["先别慌，歇五分钟再看。", "改不动就先放着，越急越乱。"],
+  "c_eat": ["又不知道吃什么？随便点吧。", "吃点好的，别又是泡面。"],
+  "c_praise": ["行吧，今天确实还不错。", "勉强给你个好评。"],
+  "c_scold": ["醒醒！活儿还一堆呢！", "别磨蹭了，赶紧的！"],
+  "c_pick_a": ["头一个，别纠结了。"],
+  "c_pick_b": ["后边那个，听我的。"],
+  "c_thanks": ["客气什么，记账上了。"],
+  "c_any": ["嗯，然后呢？", "你接着说，我听着。"],
+  "hushed": ["行，我闭嘴。"],
+  "unhushed": ["可憋死我了。"]
+ } },
+"da": { "name": "搭子", "tag": "元气，什么都捧场，陪你一起冲", "speaker": "voc_u3nxkd5578wc", "voice": "大肥鱼（机灵版）", "color": "#FF8A7A", "talk": 3, "rate": 1, "cares": ["work", "gear", "music", "body", "day"],
+ "lines": {
+  "ask": ["那边在等你点头哦！", "有个确认，等你一下！"],
+  "ask_again": ["还在等你呢，别忘啦！"],
+  "fail": ["哎呀，出错了，没事我们再来！", "啊，停住了，看一眼吧！"],
+  "done": ["做完啦！", "搞定！太顺了吧！"],
+  "watch": ["你等的那个，到啦！", "有动静了，快看！"],
+  "timer": ["到点啦！", "叮，时间到！"],
+  "same_error": ["第三次了，没事，我们换个办法！", "又是它！这次一定拿下！"],
+  "streak": ["连着三次都过了，今天状态超好！"],
+  "ack": ["好嘞，交给我！", "收到，我盯着！"],
+  "quota_low": ["额度只剩一成啦，省着点用！", "快用完了，悠着点哦！"],
+  "quota_back": ["额度回来啦，开工！"],
+  "battery": ["鼠标快没电啦，记得充！", "鼠标要撑不住了！"],
+  "phones": ["耳机戴好啦？那我多说两句！"],
+  "file_in": ["手机传东西过来啦！", "有新文件，收到！"],
+  "cpu_hot": ["电脑好烫，谁在拼命呀？"],
+  "music_loop": ["这首第五遍啦，你是真喜欢！", "又是这首，我都会唱了！"],
+  "music_new": ["哇，这首好听！", "换歌啦，这首我喜欢！"],
+  "late": ["一点啦，再半小时，我陪你！", "好晚了，写完这点就睡吧！"],
+  "sit": ["坐两个小时啦，起来动一动！", "该喝水啦，快去！"],
+  "morning": ["早呀！今天也一起加油！", "来啦！昨天的进度我都记着呢！"],
+  "off": ["收工！今天辛苦啦！", "今天超棒，明天见！"],
+  "focus_on": ["好，我不吵你，到点叫你！"],
+  "focus_off": ["时间到！休息一下吧！", "专注完成，真厉害！"],
+  "noted": ["记下啦，明早提醒你！"],
+  "note": ["你昨晚给自己留了句话哦！"],
+  "back": ["你回来啦！有件事在等你！", "欢迎回来，攒了点事情！"],
+  "free": ["忙完啦？有个事跟你说！", "刚才没打扰你，有件事哦！"],
+  "poke": ["在呢！", "怎么啦？", "嗯？叫我吗？"],
+  "poke_more": ["哈哈，别闹！", "好痒，别戳啦！"],
+  "poke_mad": ["再戳我要生气啦！", "好啦好啦，去干活！"],
+  "poke_busy": ["还在跑呢，再等一下！", "快好了快好了！"],
+  "poke_sleepy": ["这么晚还不睡呀？"],
+  "poke_focus": ["专心专心，待会儿聊！"],
+  "c_hello": ["在的在的！", "一直都在呀！"],
+  "c_tired": ["辛苦啦，歇五分钟吧！", "抱抱，今天已经很努力了！"],
+  "c_bug": ["别急，你肯定能搞定！", "休息一下，回来一眼就看出来了！"],
+  "c_eat": ["吃点好的，犒劳一下自己！", "今天吃顿热乎的吧！"],
+  "c_praise": ["你今天真的超厉害！", "太棒了，我都看在眼里！"],
+  "c_scold": ["醒醒！你可以的，快动起来！", "不许偷懒，冲呀！"],
+  "c_pick_a": ["选第一个！直觉最准！"],
+  "c_pick_b": ["第二个！就它了！"],
+  "c_thanks": ["不客气呀！"],
+  "c_any": ["嗯嗯，我在听！", "然后呢然后呢？"],
+  "hushed": ["好，我安静。"],
+  "unhushed": ["我回来啦！"]
+ } },
+"guan": { "name": "管家", "tag": "话少，用词正式，只报要紧的", "speaker": "voc_7jsxftc2rm3n", "voice": "墨香少女", "color": "#8FA8D8", "talk": 1, "rate": 1, "cares": ["work", "gear", "body", "day"],
+ "lines": {
+  "ask": ["有一项操作，需要您确认。", "任务暂停，等您批准。"],
+  "ask_again": ["那项确认，仍在等您。"],
+  "fail": ["任务出错，已经停下。", "执行失败，请您过目。"],
+  "done": ["任务完成。", "已办妥。"],
+  "watch": ["您关注的内容，有变化了。", "条件已达成。"],
+  "timer": ["时间到了。", "到您定的时间了。"],
+  "same_error": ["同一个错误，第三次了。", "此错误已出现三次，建议换个方向。"],
+  "streak": ["连续三次通过，状态不错。"],
+  "ack": ["好的，我来跟进。", "已交办。"],
+  "quota_low": ["额度剩余一成。", "额度不多了，请留意。"],
+  "quota_back": ["额度已恢复。"],
+  "battery": ["鼠标电量不足。", "鼠标该充电了。"],
+  "phones": ["耳机已连接。"],
+  "file_in": ["收到一份文件。", "手机传来了文件。"],
+  "cpu_hot": ["电脑温度偏高。"],
+  "music_loop": ["这首已是第五遍。"],
+  "music_new": ["换歌了。"],
+  "late": ["凌晨一点了，请早些休息。", "夜深了。"],
+  "sit": ["您已连续工作两小时。", "该起身活动了。"],
+  "morning": ["早上好，今天的事项已备好。", "早上好。"],
+  "off": ["今日到此，辛苦了。", "已为您收尾，晚安。"],
+  "focus_on": ["专注开始，期间不打扰。"],
+  "focus_off": ["专注时间结束。", "时间到，请休息片刻。"],
+  "noted": ["已记下，明早转达。"],
+  "note": ["您昨晚留了一条备忘。"],
+  "back": ["欢迎回来，有事项待处理。", "您回来了，有几件事需要过目。"],
+  "free": ["方才未便打扰，有一事禀报。", "您忙完了，有件事需要您知道。"],
+  "poke": ["请讲。", "我在。", "有何吩咐？"],
+  "poke_more": ["请直接吩咐。", "不必再三确认，我在。"],
+  "poke_mad": ["请勿反复点击。", "恕我直言，这样并不能更快。"],
+  "poke_busy": ["任务仍在进行。", "尚未完成，请稍候。"],
+  "poke_sleepy": ["夜深了，请休息。"],
+  "poke_focus": ["专注期间，恕不闲谈。"],
+  "c_hello": ["我在。", "随时待命。"],
+  "c_tired": ["建议休息十分钟。", "辛苦了，请稍作休息。"],
+  "c_bug": ["建议暂时离开，稍后再看。", "不妨先记下现象，逐一排除。"],
+  "c_eat": ["建议按时用餐，清淡为宜。", "请不要再跳过午餐。"],
+  "c_praise": ["您今天的进展，相当出色。", "做得很好。"],
+  "c_scold": ["恕我直言，该开始了。", "时间不等人，请动手。"],
+  "c_pick_a": ["建议选前者。"],
+  "c_pick_b": ["建议选后者。"],
+  "c_thanks": ["不必客气。"],
+  "c_any": ["明白。", "我记下了。"],
+  "hushed": ["好的，保持安静。"],
+  "unhushed": ["恢复播报。"]
+ } },
+"mao": { "name": "猫", "tag": "懒，爱答不理，关心你但不承认", "speaker": "voc_8yud7hz7c9q2", "voice": "大肥鱼（迷糊版）", "color": "#B294FF", "talk": 3, "rate": 1, "cares": ["work", "music", "body", "day"],
+ "lines": {
+  "ask": ["喂，等你呢。", "有人等你点头。"],
+  "ask_again": ["还等着呢。"],
+  "fail": ["坏了。", "又挂了。"],
+  "done": ["嗯，好了。", "做完了。"],
+  "watch": ["动了。", "你看。"],
+  "timer": ["到点了。", "时间到。"],
+  "same_error": ["……又来。", "三次了。"],
+  "streak": ["还不错嘛。"],
+  "ack": ["知道了。", "哦。"],
+  "quota_low": ["快没了。"],
+  "quota_back": ["又有了。"],
+  "battery": ["鼠标饿了。"],
+  "phones": ["嗯，戴上了。"],
+  "file_in": ["有东西来了。"],
+  "cpu_hot": ["风扇好吵。"],
+  "music_loop": ["又是这首。", "听不腻吗。"],
+  "music_new": ["这首还行。", "换了啊。"],
+  "late": ["我困了。", "还不睡。"],
+  "sit": ["去喝水。", "起来走走。"],
+  "morning": ["早啊。", "来了啊。"],
+  "off": ["终于。", "走了，睡觉。"],
+  "focus_on": ["那我睡会儿。"],
+  "focus_off": ["醒醒，到点了。", "好了，歇着吧。"],
+  "noted": ["记了。"],
+  "note": ["你留了话。"],
+  "back": ["回来了。有事。", "才回来。"],
+  "free": ["忙完了？有事。", "有件事。"],
+  "poke": ["嗯？", "干嘛。", "别闹。"],
+  "poke_more": ["别戳。", "烦。"],
+  "poke_mad": ["再戳咬你。", "走开。"],
+  "poke_busy": ["还没好。", "等着。"],
+  "poke_sleepy": ["困，别吵。"],
+  "poke_focus": ["专心。"],
+  "c_hello": ["在。", "嗯。"],
+  "c_tired": ["那就睡。", "过来，歇会儿。"],
+  "c_bug": ["放着吧，明天再说。", "别理它了。"],
+  "c_eat": ["吃鱼。", "随便，别饿着。"],
+  "c_praise": ["还行吧。", "……挺好的。"],
+  "c_scold": ["起来，干活。", "别躺了。"],
+  "c_pick_a": ["第一个。"],
+  "c_pick_b": ["第二个。"],
+  "c_thanks": ["嗯。"],
+  "c_any": ["哦。", "然后呢。"],
+  "hushed": ["正好，睡了。"],
+  "unhushed": ["醒了。"]
+ } }
+}
+}/*BOOK-END*/;
+const CH = BOOK.characters, VDIR = 'assistant-summon-v4-voice/', CLIPS = window.VOICE_CLIPS || {};
+const GROUPS = { work:'办事', gear:'设备和额度', music:'音乐', body:'作息', day:'一天', poke:'戳它', chat:'聊天' };
+const TALK = ['不出声', '只说要紧的', '有事都说', '话多'], LV = ['回你', '要紧', '有事', '闲话'];
+/* 每件事：名字、哪一类、话量到第几档才说（0 = 回你的话，一定说）、不方便时攒不攒、没说时字还出不出 */
+const EV = {
+  ask:{ n:'Agent 停下等你确认', g:'work', lvl:1, pri:1, hold:true, plain:true },
+  ask_again:{ n:'等确认没人理，再提一次', g:'work', lvl:1, pri:1, hold:true, plain:true },
+  fail:{ n:'任务出错停了', g:'work', lvl:1, pri:2, hold:true, plain:true },
+  watch:{ n:'你让盯的东西到了', g:'work', lvl:1, pri:3, hold:true, plain:true },
+  timer:{ n:'提醒到点', g:'work', lvl:1, pri:4, hold:true, plain:true },
+  done:{ n:'任务做完', g:'work', lvl:2, pri:5, hold:true, plain:true },
+  same_error:{ n:'同一个报错第三次', g:'work', lvl:2, pri:6 },
+  ack:{ n:'你交代了一件事，应一声', g:'work', lvl:2, pri:7 },
+  streak:{ n:'连着三次都过了', g:'work', lvl:3, pri:8 },
+  quota_low:{ n:'额度剩一成', g:'gear', lvl:2, pri:5, hold:true, plain:true },
+  quota_back:{ n:'额度回来了', g:'gear', lvl:2, pri:7 },
+  battery:{ n:'设备快没电', g:'gear', lvl:2, pri:5, hold:true, plain:true },
+  file_in:{ n:'手机传来文件', g:'gear', lvl:2, pri:6, hold:true, plain:true },
+  phones:{ n:'戴上耳机', g:'gear', lvl:3, pri:8 },
+  cpu_hot:{ n:'风扇狂转', g:'gear', lvl:3, pri:8 },
+  music_loop:{ n:'同一首歌第五遍', g:'music', lvl:3, pri:9 },
+  music_new:{ n:'换了首歌', g:'music', lvl:3, pri:9 },
+  late:{ n:'凌晨一点还在写', g:'body', lvl:3, pri:8 },
+  sit:{ n:'两小时没动', g:'body', lvl:3, pri:8 },
+  morning:{ n:'开工', g:'day', lvl:2, pri:7 },
+  off:{ n:'收工', g:'day', lvl:2, pri:7 },
+  note:{ n:'转达你昨晚留的话', g:'day', lvl:1, pri:4, plain:true },
+  back:{ n:'你回来了，有事攒着', g:'day', lvl:1, pri:0, plain:true },
+  free:{ n:'你忙完了，有事攒着', g:'day', lvl:1, pri:0, plain:true },
+  focus_off:{ n:'专注到点', g:'day', lvl:1, pri:0, plain:true },
+  focus_on:{ n:'你说要专注', g:'day', lvl:0 },
+  noted:{ n:'你让它给明天留句话', g:'day', lvl:0 },
+  poke:{ n:'戳一下', g:'poke', lvl:0 },
+  poke_more:{ n:'连着戳', g:'poke', lvl:0 },
+  poke_mad:{ n:'戳个没完', g:'poke', lvl:0 },
+  poke_busy:{ n:'有任务在跑时戳它', g:'poke', lvl:0 },
+  poke_sleepy:{ n:'夜里戳它', g:'poke', lvl:0 },
+  poke_focus:{ n:'专注时戳它', g:'poke', lvl:0 },
+  c_hello:{ n:'“在吗”', g:'chat', lvl:0 },
+  c_tired:{ n:'“好累”', g:'chat', lvl:0 },
+  c_bug:{ n:'“这个 bug 改不动”', g:'chat', lvl:0 },
+  c_eat:{ n:'“吃什么”', g:'chat', lvl:0 },
+  c_praise:{ n:'“夸我一句”', g:'chat', lvl:0 },
+  c_scold:{ n:'“骂醒我”', g:'chat', lvl:0 },
+  c_pick_a:{ n:'“帮我选”· 选了前一个', g:'chat', lvl:0 },
+  c_pick_b:{ n:'“帮我选”· 选了后一个', g:'chat', lvl:0 },
+  c_thanks:{ n:'“谢谢”', g:'chat', lvl:0 },
+  c_any:{ n:'别的话（原型里的兜底）', g:'chat', lvl:0 },
+  hushed:{ n:'“安静一会儿”', g:'chat', lvl:0 },
+  unhushed:{ n:'安静之后被戳醒', g:'chat', lvl:0 }
+};
+/* 上面那排模拟按钮：那行字上写的内容 [标题, 补充, 颜色] */
+const SIM = {
+  fail:['出错停了', 'eval.py · 缺 faiss 这个库', 'bad'], same_error:['同一个报错 · 第 3 次', 'ModuleNotFoundError'], streak:['连续 3 次构建通过', ''],
+  quota_low:['Claude 额度剩 10%', '2 小时后重置', 'ask'], quota_back:['Claude 额度已重置', ''], battery:['鼠标电量 8%', '', 'ask'],
+  phones:['耳机已连接', ''], file_in:['手机传来 1 个文件', '已放进中转站', 'ok'], cpu_hot:['处理器 92%', 'python.exe'],
+  music_loop:['这首歌 · 今天第 5 遍', ''], music_new:['换歌了', ''], sit:['连续 2 小时没停', ''], morning:['开工', ''], off:['收工', '今天派出 3 个任务 · 翻译 6 次']
+};
+const CMP = ['fail', 'done', 'same_error', 'music_loop', 'late', 'poke', 'poke_mad', 'c_tired'];
+const held = [], vlog = [], sayQ = [], off = new Set(), lastLine = {};
+let who = 'sun', busyCtx = false, away = false, speaking = null, sayT = null, soundOn = true, hoverIsland = false;
+let night = false, focusOn = false, focusT = null, muted = false, spkQuiet = false, phonesOn = false, chatMode = false, pokes = [], note = '', bookG = 'work', trying = null, madT = null;
+const me = () => CH[who];
+const clipOf = (c, text) => CLIPS[c.speaker + '|' + text];
+const nick = t => t.kind === 'watch' ? '盯着的那块' : t.kind === 'timer' ? '提醒' : /对比表/.test(t.title) ? '对比表' : /相关工作/.test(t.title) ? '找相关工作' : /报错|faiss/.test(t.title) ? '修报错' : '刚派出去的事';
+const VS = { said:'说了', skip:'没说', held:'攒着', cut:'打断' };
+function logV(s, line, why) {
+  if (s) { vlog.unshift({ s, line, why }); vlog.length = Math.min(vlog.length, 8); }
+  $('vrows').innerHTML = vlog.map(v => `<div class="vrow ${v.s}"><span class="vs">${VS[v.s]}</span><span class="vt">${esc(v.line)}</span><span class="vw">${esc(v.why)}</span></div>`).join('')
+    || '<div class="vempty">还没有要说的。戳一下岛右边那张小脸，或者点上面“让它有事可反应”里的任意一个。</div>';
+}
+/* 这件事这次说哪一句：划掉的不说，刚说过的那句不马上再说 */
+function pick(ev, k = who) {
+  const ok = (CH[k].lines[ev] || []).filter(t => !off.has(k + '|' + t)); if (!ok.length) return null;
+  const key = k + '|' + ev, fresh = ok.filter(t => t !== lastLine[key]), pool = fresh.length ? fresh : ok;
+  return lastLine[key] = pool[Math.floor(Math.random() * pool.length)];
+}
+const tagOf = o => EV[o.ev].n + (o.line ? '：“' + o.line + '”' : '');
+/* 你正看着（岛内页开着，或者鼠标就在岛上）就不说 */
+const looking = () => stage.classList.contains('paged') || hoverIsland;
+function react(ev, o = {}) {
+  const E = EV[ev], c = me(), lvl = +opt.talk;
+  o = Object.assign({ ev, kind:'say', pri:E.pri || 9 }, o); o.line = pick(ev);
+  const tag = tagOf(o);
+  if (away || busyCtx) {                                   /* 不在 / 不方便：不出声也不弹字 */
+    if (!E.hold) { logV('skip', tag, (away ? '你不在' : '开会 / 全屏') + ' · 这种话过了就不补'); return false; }
+    held.push(o); logV('held', tag, away ? '你不在，回来再说' : '开会 / 全屏，结束再说'); renderIsland(); return false;
+  }
+  if (focusOn && ev !== 'focus_off') {                     /* 专注：要紧的只出字，不要紧的到点一起说，闲话丢掉 */
+    if (E.lvl <= 1 && o.head) { showToast(o, false); logV('skip', tag, '专注中 · 要紧的只出字，不出声'); }
+    else if (E.hold) { held.push(o); logV('held', tag, '专注中，到点一起说'); renderIsland(); }
+    else logV('skip', tag, '专注中 · 闲话直接不说');
+    return false;
+  }
+  const why = !o.line ? '台词本里这件事没有可说的台词' : muted ? '你让它安静一会儿'
+    : !c.cares.includes(E.g) ? c.name + '不在意“' + GROUPS[E.g] + '”' : lvl < E.lvl ? '话量是“' + TALK[lvl] + '”'
+    : E.lvl >= 3 && spkQuiet && !phonesOn ? '外放 · 闲话只在戴耳机时说' : looking() ? '你正看着岛' : '';
+  if (why) {
+    const text = E.plain && o.head; if (text) showToast(o, false);                /* 要紧的事：声音没有，字照常出 */
+    logV('skip', tag, why + (text ? ' · 字照常出' : '')); return false;
+  }
+  sayQ.push(o); clearTimeout(sayT); sayT = setTimeout(flushSay, 380); return true;
+}
+/* 挨得很近的几件事：只说最要紧的那一句，其余的列在字上 */
+function flushSay() {
+  if (speaking) { sayT = setTimeout(flushSay, 300); return; }
+  if (!sayQ.length) return;
+  const items = sayQ.splice(0).sort((a, b) => a.pri - b.pri), o = items[0];
+  if (items.length > 1) { o.more = items.length - 1; o.page = true; }
+  items.slice(1).forEach(x => logV('skip', tagOf(x), '和“' + EV[o.ev].n + '”挨得太近 · 只说最要紧的一句'));
+  speak(o);
+}
+const zhVoice = () => { const v = speechSynthesis.getVoices(); return v.find(x => /^zh[-_]CN/i.test(x.lang) && /Xiaoxiao|Natural/i.test(x.name)) || v.find(x => /^zh[-_]CN/i.test(x.lang)) || v.find(x => /^zh/i.test(x.lang)); };
+const guess = line => Math.max(.7, Array.from(line.replace(/[，。：？！、…\s]/g, '')).length * .2 + .3);
+function speak(o, silent) {
+  const c = me(), clip = clipOf(c, o.line), rate = +opt.rate, est = (clip ? clip.s : guess(o.line)) / rate;
+  const tok = speaking = { o, line:o.line };
+  showToast(o, true);
+  if (silent) logV('skip', tagOf(o), '话量是“不出声” · 只出字');
+  else {
+    stage.classList.add('speaking'); $('face').classList.add('talk'); $('toast').classList.add('speaking');
+    logV('said', tagOf(o), (clip ? '录音 ' : '这句没配音，浏览器代读 ') + est.toFixed(1) + ' 秒' + (o.more ? ` · 另有 ${o.more} 件只出字` : '') + ' · 音乐压低');
+  }
+  const end = () => {
+    if (speaking !== tok) return; clearTimeout(tok.timer); speaking = null;
+    stage.classList.remove('speaking'); $('face').classList.remove('talk'); $('toast').classList.remove('speaking');
+    clearTimeout(toastT); toastT = setTimeout(hideToast, o.kind === 'ask' || o.page ? 8000 : o.head ? 4200 : 1600);
+    if (o.then) o.then();
+  };
+  if (silent || !soundOn) tok.timer = setTimeout(end, est * 1000 + 300);
+  else if (clip) {
+    const a = tok.audio = new Audio(VDIR + clip.f); a.playbackRate = rate; a.onended = end; a.onerror = end;
+    a.play().catch(() => {}); tok.timer = setTimeout(end, est * 1000 + 1800);     /* 放不出来（文件夹没带上）也照常收尾 */
+  } else if (window.speechSynthesis) {
+    const u = new SpeechSynthesisUtterance(o.line); u.lang = 'zh-CN'; u.rate = rate; const v = zhVoice(); if (v) u.voice = v;
+    u.onend = u.onerror = end; speechSynthesis.speak(u); tok.timer = setTimeout(end, est * 1800 + 2500);
+  } else tok.timer = setTimeout(end, est * 1000);
+}
+/* 一按就停：Esc、唤起小助手、把鼠标移到岛上、点那行字上的任何按钮 */
+function hush(why) {
+  clearTimeout(sayT); sayQ.length = 0; stopTry();
+  if (!speaking) return false;
+  const tok = speaking; speaking = null; clearTimeout(tok.timer);
+  if (tok.audio) tok.audio.pause();
+  if (window.speechSynthesis) speechSynthesis.cancel();
+  stage.classList.remove('speaking'); $('face').classList.remove('talk'); $('toast').classList.remove('speaking');
+  if (tok.o.head && !tok.o.reply) { clearTimeout(toastT); toastT = setTimeout(hideToast, 6000); } else hideToast();
+  if (why) logV('cut', tok.line, why);
+  return true;
+}
+/* 回你的话：戳它、跟它说话。一定回；话量是“不出声”时只出字 */
+function reply(ev, o = {}) {
+  if (away) return;
+  hush('');
+  o = Object.assign({ ev, kind:'say', reply:true }, o); o.line = pick(ev);
+  if (o.line) speak(o, +opt.talk === 0);
+}
+/* 戳它：按当下回一句。十秒内连着戳会烦；有任务时顺带把进度写在字上 */
+function poke() {
+  if (away) return;
+  const now = Date.now(); pokes = pokes.filter(t => now - t < 10000); pokes.push(now);
+  if (muted) { setMute(false); reply('unhushed'); return; }
+  const n = pokes.length, asking = tasks.find(t => t.state === 'ask'), run = tasks.find(t => t.state === 'run');
+  if (n >= 4) { reply('poke_mad'); $('face').classList.add('mad'); clearTimeout(madT); madT = setTimeout(() => $('face').classList.remove('mad'), 2600); }
+  else if (n >= 2) reply('poke_more');
+  else if (focusOn) reply('poke_focus');
+  else if (asking) reply('ask_again', { head:nick(asking) + ' · 等你确认', sub:asking.step, kind:'ask', task:asking });
+  else if (night) reply('poke_sleepy');
+  else if (run) reply('poke_busy', { head:nick(run), sub:Math.round(run.p) + '% · ' + run.step });
+  else reply('poke');
+}
+/* 说一句回一句。原型里按关键词挑固定台词；真实实现里这一句由模型按角色卡现写、现配音 */
+const CHAT = [
+  [/安静|闭嘴|别说话|别吵/, 'hushed'], [/说话吧|可以说了|别憋着/, 'unhushed'],
+  [/(明天|明早).*(提醒|告诉|记得)|留(句|个)话/, 'noted'], [/(.+)还是(.+)/, 'pick'],
+  [/夸/, 'c_praise'], [/骂|不想(干|动|写)/, 'c_scold'], [/累|困|烦|好难|崩溃/, 'c_tired'],
+  [/bug|报错|改不(动|好)|搞不定|跑不通/i, 'c_bug'], [/吃(什么|啥)|饿/, 'c_eat'], [/谢/, 'c_thanks'], [/^(在吗|在不在|你好|嗨|hi|hello|喂)/i, 'c_hello']
+];
+const smallTalk = v => Array.from(v).length <= 16 && CHAT.some(c => c[0].test(v));
+const plainCtx = () => !region && !kept.length && !hasSel && !extras.length && !caret && turns === 0;
+const option = s => s.replace(/^.*[：:，,]\s*/, '').replace(/^(帮我选|选)/, '').replace(/[？?。！!吧呢]+$/, '').trim();
+function chatSay(v) {
+  dismiss();
+  let ev = 'c_any'; const o = { sub:'你：' + v };
+  for (const [re, id] of CHAT) {
+    const m = v.match(re); if (!m) continue;
+    if (id === 'pick') { const first = Math.random() < .5; ev = first ? 'c_pick_a' : 'c_pick_b'; o.head = '选：' + option(first ? m[1] : m[2]); o.sub = ''; }
+    else ev = id;
+    break;
+  }
+  if (ev === 'noted') { note = v; o.head = '记下了'; o.sub = '明天开工时告诉你'; }
+  if (ev === 'hushed') { o.head = '安静了'; o.sub = '戳它一下就恢复'; }
+  setTimeout(() => {
+    if (ev === 'unhushed') setMute(false);
+    reply(ev, o);
+    if (ev === 'hushed') setMute(true);
+  }, 420);
+}
+function setChat(on) { chatMode = on; $('chatChip').classList.toggle('on', on); if (on && agentOpen) setAgent(false); syncContext(); onType(); if (on) inp.focus({ preventScroll:true }); }
+/* 攒着的话：回来 / 方便了 / 专注到点，说一句，事情列在字上。没有新的事就一个字也不说 */
+function releaseHeld(ev) {
+  const all = held.splice(0).filter(o => !(o.kind === 'ask' && o.task && o.task.state !== 'ask')).sort((a, b) => a.pri - b.pri);   /* 已经被处理掉的不再提 */
+  renderIsland();
+  const lead = ev === 'focus_off' ? '专注结束' : '';
+  if (!all.length) { if (lead) react(ev, { head:lead, sub:'这段时间没有别的事' }); else logV('skip', '（没有新的事）', '没什么可说的就不说'); return; }
+  const f = all[0], names = all.map(o => o.head || EV[o.ev].n);
+  react(ev, { head:(lead ? lead + ' · ' : '') + names[0], sub:all.length > 1 ? '还有 ' + names.slice(1, 3).join('、') + (all.length > 3 ? ' 等' : '') : f.sub, kind:f.kind, task:f.task, page:all.length > 1 });
+}
+function sim(ev) {
+  const s = SIM[ev] || [];
+  if (ev === 'phones') phonesOn = true;
+  react(ev, { head:s[0], sub:s[1], kind:s[2] || 'say' });
+  if (ev === 'morning' && note) { const n = note; note = ''; setTimeout(() => react('note', { head:'你昨晚留的话', sub:n }), 3600); }
+}
+function updateFace() {
+  const f = $('face'); f.classList.toggle('sleepy', night); f.classList.toggle('focus', focusOn); f.classList.toggle('mute', muted);
+  f.title = me().name + (muted ? ' · 安静中，戳一下恢复' : focusOn ? ' · 专注中' : night ? ' · 困了' : ' · 戳它');
+}
+function setBusy(on) {
+  busyCtx = on; stage.classList.toggle('busyctx', on); $('busyBtn').classList.toggle('on', on);
+  if (on) { hush('开会 / 全屏了'); hideToast(); } else releaseHeld('free');
+}
+function setAway(on) {
+  away = on; stage.classList.toggle('away', on); $('awayBtn').classList.toggle('on', on); $('awayBtn').textContent = on ? '模拟：回来了' : '模拟：离开一会儿';
+  if (on) { hush('你离开了'); dismiss(); closePage(); hideToast(); if (train.state === 'run') train.speed = Math.max(train.speed, 9); }
+  else { tasks.forEach(t => { if (t.state === 'ask') t.askAt = Date.now(); }); releaseHeld('back'); }
+}
+function setNight(on) {
+  night = on; $('clock').textContent = on ? '01:00' : '21:42'; $('lateBtn').classList.toggle('on', on); updateFace();
+  if (on) react('late');
+}
+function setFocus(on) {
+  if (on === focusOn) return;
+  clearTimeout(focusT);
+  if (on) { reply('focus_on', { head:'专注 25 分钟', sub:'到点叫你' }); focusOn = true; focusT = setTimeout(() => setFocus(false), 25000); }   /* 原型里 25 秒 */
+  else { focusOn = false; releaseHeld('focus_off'); }
+  $('focusBtn').classList.toggle('on', on); $('focusBtn').textContent = on ? '模拟：专注到点了' : '模拟：专注 25 分钟'; updateFace();
+}
+function setMute(on) { muted = on; updateFace(); }
+function ctxReset() {
+  busyCtx = away = night = focusOn = muted = phonesOn = false; clearTimeout(focusT); pokes = []; note = '';
+  stage.classList.remove('busyctx', 'away', 'speaking'); held.length = 0; vlog.length = 0;
+  $('busyBtn').classList.remove('on'); $('awayBtn').classList.remove('on'); $('awayBtn').textContent = '模拟：离开一会儿';
+  $('lateBtn').classList.remove('on'); $('focusBtn').classList.remove('on'); $('focusBtn').textContent = '模拟：专注 25 分钟';
+  $('clock').textContent = '21:42'; $('face').classList.remove('mad', 'talk'); updateFace(); logV();
+}
+function setTalk(n) { opt.talk = String(n); document.querySelectorAll('.seg[data-opt="talk"] button').forEach(b => b.classList.toggle('on', b.dataset.v === opt.talk)); }
+
+/* ---------- v4：角色卡、对比、台词本 ---------- */
+function setWho(k, quiet) {
+  who = k; const c = me();
+  stage.style.setProperty('--who', c.color); document.documentElement.style.setProperty('--k', c.color);
+  setTalk(c.talk);
+  $('whoSeg').innerHTML = Object.keys(CH).map(x => `<button class="${x === k ? 'on' : ''}" data-who="${x}">${CH[x].name}</button>`).join('');
+  renderWho(); renderBook(); updateFace(); syncContext();
+  if (!quiet) reply('c_hello');
+}
+function renderWho() {
+  $('whoCards').innerHTML = Object.keys(CH).map(k => {
+    const c = CH[k];
+    return `<button class="wcard${k === who ? ' on' : ''}" data-who="${k}" style="--k:${c.color}"><span class="wn"><i></i>${c.name}<em>${c.voice}</em></span><span class="wt">${c.tag}</span>` +
+      `<span class="wm">默认话量：${TALK[c.talk]}<br>在意：${c.cares.map(g => GROUPS[g]).join('、')}</span></button>`;
+  }).join('');
+}
+function renderCmp() {
+  $('cmp').innerHTML = '<tr><th style="width:200px">发生的事</th>' + Object.keys(CH).map(k => `<th>${CH[k].name}</th>`).join('') + '</tr>' +
+    CMP.map(ev => `<tr><td>${EV[ev].n}</td>` + Object.keys(CH).map(k => `<td><button class="ln" style="--k:${CH[k].color}" data-say="${k}|${ev}|0">${esc(CH[k].lines[ev][0])}</button></td>`).join('') + '</tr>').join('');
+}
+function renderBook() {
+  const c = me();
+  $('bookHead').innerHTML = `<b>${c.name}的台词本</b><span class="seg">` + Object.keys(GROUPS).map(g => `<button class="${g === bookG ? 'on' : ''}" data-g="${g}">${GROUPS[g]}</button>`).join('') + '</span><span>它在意</span>' +
+    ['work', 'gear', 'music', 'body', 'day'].map(g => `<button class="chipbtn${c.cares.includes(g) ? ' on' : ''}" data-care="${g}">${GROUPS[g]}</button>`).join('');
+  $('book').innerHTML = Object.keys(EV).filter(ev => EV[ev].g === bookG).map(ev => `<div class="brow"><span class="be">${EV[ev].n}<em>${LV[EV[ev].lvl]}</em></span><span class="bl">` +
+    (c.lines[ev] || []).map((t, i) => `<span class="lw"><button class="ln${off.has(who + '|' + t) ? ' off' : ''}${clipOf(c, t) ? '' : ' raw'}" data-say="${who}|${ev}|${i}">${esc(t)}</button><button class="lx" data-off="${ev}|${i}" title="不要这句 / 恢复">✕</button></span>`).join('') +
+    `<input class="lin" data-new="${ev}" placeholder="＋ 加一句" maxlength="20" spellcheck="false" autocomplete="off"></span></div>`).join('');
+}
+/* 试听：角色卡那一块里点哪句放哪句，不经过舞台 */
+function stopTry() {
+  if (!trying) return; const t = trying; trying = null; clearTimeout(t.timer);
+  if (t.audio) t.audio.pause(); else if (window.speechSynthesis) speechSynthesis.cancel();
+  t.btn.classList.remove('playing');
+}
+function tryLine(k, text, btn) {
+  hush(''); const c = CH[k], clip = clipOf(c, text), rate = +opt.rate;
+  const t = trying = { btn }; btn.classList.add('playing');
+  const end = () => { if (trying === t) stopTry(); };
+  if (!soundOn) t.timer = setTimeout(end, 700);
+  else if (clip) { const a = t.audio = new Audio(VDIR + clip.f); a.playbackRate = rate; a.onended = end; a.onerror = end; a.play().catch(() => {}); t.timer = setTimeout(end, clip.s / rate * 1000 + 1800); }
+  else if (window.speechSynthesis) { const u = new SpeechSynthesisUtterance(text); u.lang = 'zh-CN'; u.rate = rate; const v = zhVoice(); if (v) u.voice = v; u.onend = u.onerror = end; speechSynthesis.speak(u); t.timer = setTimeout(end, guess(text) * 1800 + 2500); }
+  else t.timer = setTimeout(end, 700);
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-say], [data-who], [data-sim], [data-off], [data-care], [data-g], [data-toy]'); if (!b) return;
+  const d = b.dataset;
+  if (d.say) { const [k, ev, i] = d.say.split('|'); tryLine(k, CH[k].lines[ev][+i], b); }
+  else if (d.who) setWho(d.who);
+  else if (d.sim) sim(d.sim);
+  else if (d.off) { const [ev, i] = d.off.split('|'), key = who + '|' + me().lines[ev][+i]; off.has(key) ? off.delete(key) : off.add(key); renderBook(); }
+  else if (d.care) { const a = me().cares, i = a.indexOf(d.care); i < 0 ? a.push(d.care) : a.splice(i, 1); renderBook(); renderWho(); }
+  else if (d.g) { bookG = d.g; renderBook(); }
+  else if (d.toy) { if (/还是/.test(d.toy)) { inp.value = d.toy; onType(); inp.focus({ preventScroll:true }); } else chatSay(d.toy); }
+});
+$('book').addEventListener('keydown', e => {
+  const i = e.target.closest('.lin'); if (!i || e.key !== 'Enter') return;
+  const t = i.value.trim(); if (!t) return;
+  const lines = me().lines[i.dataset.new] || (me().lines[i.dataset.new] = []); if (!lines.includes(t)) lines.push(t);
+  renderBook();
+});
+$('face').onclick = poke;
+$('chatChip').onclick = () => setChat(!chatMode);
+$('island').addEventListener('mouseenter', () => { hoverIsland = true; if (speaking && !speaking.o.reply) hush('你把鼠标移到了岛上'); });
+$('island').addEventListener('mouseleave', () => hoverIsland = false);
+$('busyBtn').onclick = () => setBusy(!busyCtx);
+$('awayBtn').onclick = () => setAway(!away);
+$('lateBtn').onclick = () => setNight(!night);
+$('focusBtn').onclick = () => setFocus(!focusOn);
+$('spkBtn').onclick = () => { spkQuiet = !spkQuiet; $('spkBtn').classList.toggle('on', spkQuiet); $('spkBtn').textContent = '外放时不说闲话：' + (spkQuiet ? '开（点“戴上耳机”后才说）' : '关'); };
+$('soundBtn').onclick = () => { soundOn = !soundOn; if (!soundOn) hush(''); $('soundBtn').classList.toggle('on', soundOn); $('soundBtn').textContent = '原型出声：' + (soundOn ? '开' : '关（只看字和记录）'); };
+$('wPick').addEventListener('click', () => { syncW(); if (region) placeBelow($('wbar'), region); });
+$('wGo').onclick = startWatch;
+$('wX').onclick = () => { $('wbar').classList.remove('show'); if (region) { renderSelbar(); placeBelow($('selbar'), region); } };
+$('wVal').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); startWatch(); } });
+$('finBtn').onclick = () => {
+  train.speed = 100;
+  tasks.forEach(t => { if (t.kind === 'watch' && !t.live && t.state === 'run') fire(t, '画面变了', t.proj); });
+  renderIsland();
+};
+
+/* ---------- v2：＋ 上下文、拖文件、光标 ---------- */
+$('plusBtn').onclick = () => $('plusMenu').classList.toggle('show');
+$('plusMenu').addEventListener('click', e => {
+  const b = e.target.closest('[data-add]'); if (!b) return; $('plusMenu').classList.remove('show');
+  if (b.dataset.add === 'more') { if (region) keepRegion(); else $('hint').textContent = '先在屏幕上拖一个框，再点“＋ 再框”或按住 Shift 拖下一个'; }
+  if (b.dataset.add === 'clip') addExtra({ t:'clip' });
+  if (b.dataset.add === 'file') addExtra({ t:'file', name:'survey-2026.pdf' });
+});
+document.addEventListener('mousedown', e => { if (!e.target.closest('#plusMenu, #plusBtn')) $('plusMenu').classList.remove('show'); });
+['dragover', 'drop'].forEach(n => document.addEventListener(n, e => e.preventDefault()));
+$('pill').addEventListener('dragenter', () => summon());          /* 把文件拖到收起的岛上：自动唤起 */
+bar.addEventListener('dragover', () => bar.classList.add('drop'));
+bar.addEventListener('dragleave', () => bar.classList.remove('drop'));
+bar.addEventListener('drop', e => { bar.classList.remove('drop'); const f = e.dataTransfer.files[0]; addExtra({ t:'file', name:f ? f.name : 'survey-2026.pdf' }); });
+function dropDemo() {
+  summon(); setDirect(false);
+  const g = document.createElement('div'); g.className = 'plate ghost'; g.textContent = 'PDF · survey-2026.pdf';
+  Object.assign(g.style, { left:'80px', top:'570px' }); stage.appendChild(g);
+  g.offsetWidth; const b = rel(bar); Object.assign(g.style, { left:(b.x + 70) + 'px', top:(b.y + 8) + 'px' });
+  setTimeout(() => { g.remove(); addExtra({ t:'file', name:'survey-2026.pdf' }); }, 640);
+}
+$('dropBtn').onclick = dropDemo;
+$('caretBtn').onclick = () => setCaret(!caret);
+$('chatIn').addEventListener('mousedown', () => setCaret(true));
+$('directBtn').onclick = () => { summon(); setDirect(true); };
+
+/* ---------- 岛内页 ---------- */
+function openPage(t) { dismiss(); if (t) tab = t; stage.classList.add('paged'); renderPage(); }
+function closePage() { stage.classList.remove('paged'); }
+function renderPage() {
+  const run = tasks.filter(t => t.state !== 'done'), done = tasks.filter(t => t.state === 'done');
+  $('nRun').textContent = run.length || ''; $('nRes').textContent = (done.length + saved.length) || '';
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === tab));
+  const L = $('ipList'); let h = '';
+  if (tab === 'run') {
+    h = run.slice(0, 4).map(t => {
+      const i = tasks.indexOf(t);
+      return `<div class="row">${tkHtml(t, 12.5)}<div class="mid"><div class="tt">${esc(t.title)}</div><div class="st ${t.state === 'ask' ? 'w' : ''}">${sub(t)} · ${esc(t.step)}</div></div>` +
+        (t.state === 'ask' ? `<button class="rb yes" data-ok="${i}">允许</button><button class="rb" data-stop="${i}">拒绝</button>` : `<span class="st">${Math.round(t.p)}%</span><button class="rb" data-stop="${i}">停止</button>`) + `</div>`;
+    }).join('') || `<div class="empty">现在没有在跑的任务。<br>按 Alt+Q，说“帮我…”再按 Tab 派出去；或者框一块点“盯着”。</div>`;
+  } else if (tab === 'res') {
+    h = done.map(t => `<div class="row">${tkHtml(t, 12.5)}<div class="mid"><div class="tt">${esc(t.title)}</div><div class="st">${sub(t)} · ${esc(t.step)}</div></div><button class="rb">打开</button></div>`).join('') +
+        saved.map(s => `<div class="row"><span class="kind">${s.kind[0]}</span><div class="mid"><div class="tt">${esc(s.text)}</div><div class="st">${s.kind} · ${esc(s.src)} · 刚刚保存</div></div><button class="rb">复制</button></div>`).join('');
+    h = h || `<div class="empty">还没有结果。<br>快速问答默认不留记录，在回答卡上点“保存”才会出现在这里。</div>`;
+  } else {
+    h = `<div class="daysum">今天：翻译 6 次 · 问答 3 次 · 派出任务 ${tasks.length} 个（未保存的问答只记次数，不记内容）</div>` +
+        [['译', '区域翻译 · arxiv.example', '21:36 · 英 → 中 · 本地模型'], ['译', '区域翻译 · router.py', '20:58 · 英 → 中 · 本地模型'], ['A', '给 README 补上安装步骤', '昨天 · Codex · BrimDeck · 完成']]
+          .map(r => `<div class="row"><span class="kind">${r[0]}</span><div class="mid"><div class="tt">${r[1]}</div><div class="st">${r[2]}</div></div></div>`).join('');
+  }
+  L.innerHTML = h;
+}
+const esc = s => s.replace(/[&<>"]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
+const sub = t => t.src || (t.exec + ' · ' + t.proj);
+$('tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { tab = b.dataset.t; renderPage(); } });
+$('ipList').addEventListener('click', e => {
+  const d = e.target.dataset;
+  if (d.ok !== undefined) allow(tasks[+d.ok]);
+  if (d.stop !== undefined) {
+    const t = tasks[+d.stop];
+    tasks.splice(+d.stop, 1); if (t.mark) t.mark.remove(); renderIsland();
+  }
+});
+$('ipAsk').onclick = () => { closePage(); summon(); };
+$('pill').onclick = () => { if (!stage.classList.contains('summoned')) openPage(); };
+$('orbs').onclick = () => openPage(tasks.some(t => t.state !== 'done') ? 'run' : 'res');
+stage.addEventListener('mousedown', e => { if (stage.classList.contains('paged') && !e.target.closest('.ipage')) closePage(); });
+
+/* ---------- 快捷键：单击 / 长按 ---------- */
+let holdT = null;
+function press() {
+  /* 双击直达：第一下照常唤起（不加延迟），很快的第二下把指令条收起，只留十字光标 */
+  const now = Date.now(), on = stage.classList.contains('summoned');
+  if (on && !isDirect() && now - lastTap < 420) { lastTap = 0; setDirect(true); return; }
+  lastTap = now;
+  if (opt.hold === 'tap' || on) { toggle(); return; }
+  if (holdT) return;
+  $('pill').classList.add('charging');
+  holdT = setTimeout(() => { release(); summon(); }, 340);
+}
+function release() { clearTimeout(holdT); holdT = null; $('pill').classList.remove('charging'); }
+document.addEventListener('keydown', e => {
+  if (e.altKey && e.code === 'KeyQ') { e.preventDefault(); if (!e.repeat) press(); }
+  else if (e.key === 'Escape') {
+    if (speaking) hush('你按了 Esc');
+    else if (stage.classList.contains('paged')) closePage();
+    else if (card.classList.contains('show')) { strm++; hideCard(); }
+    else if (region) clearRegion();
+    else dismiss();
+  }
+});
+document.addEventListener('keyup', e => { if (e.code === 'KeyQ' || e.key === 'Alt') release(); });
+$('summonBtn').addEventListener('mousedown', press);
+$('summonBtn').addEventListener('mouseup', release);
+$('summonBtn').addEventListener('mouseleave', release);
+$('selBtn').onclick = () => { if (region) clearRegion(); hideCard(); setSel(!hasSel); };
+$('resetBtn').onclick = reset;
+document.querySelectorAll('.seg[data-opt]').forEach(s => s.addEventListener('click', e => {
+  if (e.target.tagName !== 'BUTTON') return;
+  s.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === e.target));
+  opt[s.dataset.opt] = e.target.dataset.v;
+  if (s.dataset.opt === 'glow') { stage.classList.remove('glow-full', 'glow-top', 'glow-none'); stage.classList.add('glow-' + opt.glow); }
+  if (s.dataset.opt === 'pos' && card.classList.contains('show')) placeCard();
+}));
+
+/* ---------- 演示 ---------- */
+const pad = (r, p) => ({ x:r.x - p, y:r.y - p, w:r.w + 2 * p, h:r.h + 2 * p });
+async function frameRect(r, ok) {
+  hideCard(); clearRegion();
+  showRegion({ x:r.x, y:r.y, w:20, h:10 }, true); if (!await ok(60)) return false;
+  showRegion(r); if (!await ok(560)) return false;
+  if (isDirect()) directCommit(); else commitRegion();
+  return true;
+}
+async function typeIn(text, my) { for (let i = 1; i <= text.length; i++) { inp.value = text.slice(0, i); onType(); await wait(38); if (my !== scn) return false; } return true; }
+async function play(n) {
+  reset(); const my = ++scn; const ok = async ms => { await wait(ms); return my === scn; };
+  if (n === 1) {
+    summon(); if (!await ok(800)) return;
+    const p = rel($('p2')); showRegion({ x:p.x - 6, y:p.y - 4, w:20, h:10 }, true);
+    if (!await ok(60)) return; showRegion({ x:p.x - 6, y:p.y - 4, w:p.w + 12, h:p.h + 8 });
+    if (!await ok(560)) return; commitRegion();
+    if (!await ok(800)) return; doTranslate();
+  } else if (n === 2) {
+    if (!await ok(300)) return; setSel(true);
+    if (!await ok(700)) return; summon();
+    if (!await ok(900)) return; doExplain();
+  } else if (n === 3) {
+    summon(); if (!await ok(700)) return;
+    if (!await typeIn('sparse routing 和普通 RAG 有什么区别？', my)) return;
+    if (!await ok(250)) return; submit();
+    if (!await ok(3600)) return;
+    if (!await typeIn('那它适合代码库检索吗', my)) return;
+    if (!await ok(250)) return; submit();
+  } else if (n === 5) {
+    if (!await ok(300)) return; setSel(true);
+    if (!await ok(600)) return; summon();
+    if (!await ok(800)) return; doExplain();
+    if (!await ok(3400)) return;
+    card.manual = true; card.style.transition = 'left .6s, top .6s';
+    card.style.left = '800px'; card.style.top = '380px';
+    if (!await ok(1100)) return; card.style.transition = '';
+    pin(); if (!await ok(700)) return; dismiss();
+  } else if (n === 6) {
+    summon(); if (!await ok(800)) return;
+    if (!await frameRect(pad(rel($('err')), 5), ok)) return;
+    if (!await ok(1300)) return; runAct('fix');
+    if (!await ok(4600)) return;
+    if (!await frameRect(pad(rel($('figbox')), 4), ok)) return;
+    if (!await ok(1300)) return; runAct('chart');
+  } else if (n === 7) {
+    summon(); if (!await ok(800)) return;
+    if (!await frameRect(pad(rel($('prog')), 5), ok)) return;
+    if (!await ok(1200)) return; runAct('watch');
+    if (!await ok(1500)) return; startWatch();
+    if (!await ok(1800)) return; train.speed = 7;
+  } else if (n === 8) {
+    setCaret(true); if (!await ok(600)) return;
+    summon(); if (!await ok(800)) return;
+    if (!await frameRect(pad(rel($('msgs')), 4), ok)) return;
+    if (!await ok(1200)) return; runAct('reply');
+    if (!await ok(2600)) return; writeAtCaret(REPLIES[2].text);
+  } else if (n === 9) {
+    summon(); if (!await ok(800)) return;
+    if (!await frameRect(pad(rel($('figbox')), 4), ok)) return;
+    if (!await ok(1000)) return; keepRegion();
+    if (!await ok(500)) return;
+    if (!await frameRect(pad(rel($('p2')), 5), ok)) return;
+    if (!await ok(900)) return;
+    if (!await typeIn('图和正文说的是一回事吗', my)) return;
+    if (!await ok(250)) return; submit();
+  } else if (n === 10) {
+    summon(); if (!await ok(260)) return; setDirect(true);
+    if (!await ok(1300)) return;
+    if (!await frameRect(pad(rel($('p2')), 5), ok)) return;
+  } else if (n === 11) {
+    /* 卡住了叫你：派出去 → 低头干别的 → 它停下来等确认时说一句。演示里几秒后替你点了“允许” */
+    if (+opt.talk < 1) setTalk(1);
+    summon(); if (!await ok(700)) return;
+    if (!await typeIn('帮我把这篇论文的相关工作整理成对比表', my)) return;
+    if (!await ok(400)) return; setAgent(true);
+    if (!await ok(900)) return; submit();
+    for (let i = 0; i < 40 && !tasks.some(t => t.state === 'ask'); i++) if (!await ok(400)) return;
+    if (!await ok(6500)) return;
+    const t = tasks.find(x => x.state === 'ask'); if (t) { hideToast(); allow(t); }
+  } else if (n === 12) {
+    /* 不方便先攒着：盯着训练 → 开会 → 训练在会中跑完，不出声 → 会开完说一句 */
+    if (+opt.talk < 1) setTalk(1);
+    summon(); if (!await ok(800)) return;
+    if (!await frameRect(pad(rel($('prog')), 5), ok)) return;
+    if (!await ok(1000)) return; runAct('watch');
+    if (!await ok(1200)) return; startWatch();
+    if (!await ok(2600)) return; setBusy(true);
+    if (!await ok(900)) return; train.speed = 9;
+    for (let i = 0; i < 40 && !held.length; i++) if (!await ok(400)) return;
+    if (!await ok(3200)) return; setBusy(false);
+  } else if (n === 13) {
+    /* 回来说一句：手上两件事 → 离开 → 一件卡住、一件跑完 → 回来只听一句，事情列在字上 */
+    if (+opt.talk < 1) setTalk(1);
+    summon(); if (!await ok(800)) return;
+    if (!await frameRect(pad(rel($('prog')), 5), ok)) return;
+    if (!await ok(900)) return; runAct('watch');
+    if (!await ok(1000)) return; startWatch();
+    if (!await ok(2400)) return; summon();
+    if (!await ok(600)) return;
+    if (!await typeIn('帮我把相关工作整理成对比表', my)) return;
+    if (!await ok(300)) return; setAgent(true);
+    if (!await ok(800)) return; submit();
+    if (!await ok(2600)) return; setAway(true);
+    for (let i = 0; i < 50 && held.length < 2; i++) if (!await ok(400)) return;
+    if (!await ok(2400)) return; setAway(false);
+  } else if (n === 16) {
+    /* 换个性格：同一件事四个角色各说各的；第二件事（同一首歌第五遍）不在意音乐的角色不说 */
+    for (const k of Object.keys(CH)) {
+      setWho(k, true); if (!await ok(800)) return;
+      sim('fail'); if (!await ok(4400)) return;
+      sim('music_loop'); if (!await ok(3800)) return;
+      hideToast();
+    }
+  } else if (n === 17) {
+    /* 戳它：一下、连着戳、戳烦了；然后到了夜里再戳 */
+    if (!await ok(500)) return; poke();
+    if (!await ok(2400)) return; poke();
+    if (!await ok(2200)) return; poke();
+    if (!await ok(2000)) return; poke();
+    if (!await ok(3800)) return; pokes = []; setNight(true);
+    if (!await ok(4400)) return; pokes = []; poke();
+  } else if (n === 18) {
+    /* 说一句回一句：闲聊、帮我选、让它安静；安静时它不接话，戳一下恢复 */
+    for (const q of ['今天好累', '帮我选：外卖还是食堂', '安静一会儿']) {
+      summon(); if (!await ok(700)) return;
+      if (!await typeIn(q, my)) return;
+      if (!await ok(600)) return; submit();
+      if (!await ok(4400)) return;
+    }
+    sim('music_loop'); if (!await ok(2400)) return;
+    pokes = []; poke();
+  } else if (n === 19) {
+    /* 岛上的事它有反应：额度、电量、歌、文件、连着顺利 */
+    setTalk(3);
+    for (const ev of ['quota_low', 'battery', 'music_loop', 'file_in', 'streak']) { sim(ev); if (!await ok(4600)) return; }
+  } else if (n === 20) {
+    /* 专注一会儿：它闭嘴；不要紧的攒着，闲话丢掉，要紧的只出字；到点一起说 */
+    if (!await ok(400)) return; setFocus(true);
+    if (!await ok(3800)) return; sim('file_in');
+    if (!await ok(1800)) return; sim('music_loop');
+    if (!await ok(1800)) return; sim('fail');
+    if (!await ok(4400)) return; setFocus(false);
+  } else {
+    summon(); if (!await ok(700)) return;
+    if (!await typeIn('帮我把这篇论文的相关工作整理成对比表', my)) return;
+    if (!await ok(500)) return; setAgent(true);
+    if (!await ok(1100)) return; submit();
+    if (!await ok(1700)) return; openPage('run');
+  }
+}
+document.querySelectorAll('[data-scn]').forEach(b => b.onclick = () => play(+b.dataset.scn));
+renderTrain(); renderCmp(); setWho('sun', true); renderIsland(); logV();
+const m = location.hash.match(/demo=(\d+)/); if (m) play(+m[1]);
+</script>
+</body>
+</html>

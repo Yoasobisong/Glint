@@ -1,4 +1,5 @@
 use glint_core::Color4;
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BLEND_DESC, D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL,
@@ -28,6 +29,12 @@ struct GlassUniforms {
     orbs: [[f32; 4]; 3],      // (cx_px, cy_px, radius_px, alpha)
     orb_cols: [[f32; 4]; 3],  // (r, g, b, pulse)
     shape: [f32; 4],          // (shoulder_px, 0, 0, 0)
+    effects: [f32; 4],        // (rim DIP, shadow blur DIP, shadow depth DIP, scanline alpha)
+    shadow_color: [f32; 4],
+    pattern: [f32; 4],         // (pixel DIP, texture alpha, 0, 0)
+    texture_ink: [f32; 4],
+    orb_liquid: [[f32; 4]; 3], // (sx, sy, k_cubic_px, rim_glow)
+    transfer: [f32; 4],        // (phase 0..4, progress 0..1, alpha 0..1, sheen 0..1)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -64,6 +71,37 @@ pub struct GlassDrawParams {
     pub rim_color: Color4,
     pub ripples: [[f32; 4]; 2],
     pub orbs: [DropletOrbUniform; 3],
+    pub effects: GlassEffects,
+}
+
+#[derive(Clone, Copy)]
+pub struct GlassEffects {
+    pub edge: glint_core::ScreenEdge,
+    pub rim_width: f32,
+    pub shadow_blur: f32,
+    pub shadow_depth: f32,
+    pub scanlines: f32,
+    pub surface_opacity: f32,
+    pub shadow_color: Color4,
+    pub pixel: f32,
+    pub texture: f32,
+    pub texture_ink: Color4,
+    /// Per-orb liquid C2-SDF bridge parameters: `[sx, sy, k_cubic_px, rim_glow]`.
+    pub orb_liquid: [[f32; 4]; 3],
+    /// LocalSend GPU liquid conduit parameters: `[phase 0..4, progress 0..1, alpha 0..1, sheen 0..1]`.
+    pub transfer: [f32; 4],
+}
+impl GlassEffects {
+    pub fn from_palette(p: glint_core::ThemePalette, edge: glint_core::ScreenEdge, glass: bool) -> Self {
+        Self { edge, rim_width: p.rim_width, shadow_blur: p.shadow_blur, shadow_depth: p.shadow_depth,
+            scanlines: p.scanlines, surface_opacity: if glass {(p.surface_top.a/0.96).clamp(0.0,1.0)}else{1.0}, shadow_color:p.shadow,
+            pixel:p.pixel,texture:p.texture,texture_ink:p.text_primary,
+            orb_liquid: [[1.0, 1.0, 0.0, 0.0]; 3],
+            transfer: [0.0; 4] }
+    }
+}
+impl Default for GlassEffects {
+    fn default() -> Self { Self::from_palette(glint_core::ThemeKind::Dark.palette(), glint_core::ScreenEdge::Top, false) }
 }
 
 pub struct GlassPipeline {
@@ -109,7 +147,7 @@ impl GlassPipeline {
                 FillMode: D3D11_FILL_SOLID,
                 CullMode: D3D11_CULL_NONE,
                 DepthClipEnable: false.into(),
-                ScissorEnable: false.into(),
+                ScissorEnable: true.into(),
                 ..Default::default()
             };
             let mut rasterizer = None;
@@ -182,7 +220,13 @@ impl GlassPipeline {
                 [params.orbs[1].r, params.orbs[1].g, params.orbs[1].b, params.orbs[1].pulse],
                 [params.orbs[2].r, params.orbs[2].g, params.orbs[2].b, params.orbs[2].pulse],
             ],
-            shape: [params.shoulder_px, 0.0, 0.0, 0.0],
+            shape: [params.shoulder_px, params.effects.edge as u32 as f32, params.effects.surface_opacity, 0.0],
+            effects: [params.effects.rim_width, params.effects.shadow_blur, params.effects.shadow_depth, params.effects.scanlines],
+            shadow_color: params.effects.shadow_color.to_array(),
+            pattern: [params.effects.pixel,params.effects.texture,0.0,0.0],
+            texture_ink: params.effects.texture_ink.to_array(),
+            orb_liquid: params.effects.orb_liquid,
+            transfer: params.effects.transfer,
         };
 
         unsafe {
@@ -205,7 +249,42 @@ impl GlassPipeline {
             context.OMSetBlendState(&self.blend, None, 0xFFFF_FFFF);
             context.OMSetDepthStencilState(None, 0);
             context.RSSetState(&self.rasterizer);
-            context.RSSetScissorRects(None);
+            // Scissor the pixel shader tightly around the live island (+ shadow & shoulders) and
+            // any active agent orbs so empty transparent canvas pixels incur zero shader cost.
+            let scale = params.dpi_scale.max(0.5);
+            let blur_px = if params.shadow_opacity > 0.001 {
+                (params.effects.shadow_blur * scale).max(4.0) + 6.0
+            } else {
+                6.0
+            };
+            let depth_px = if params.shadow_opacity > 0.001 {
+                (params.effects.shadow_depth.abs() * scale) + 4.0
+            } else {
+                0.0
+            };
+            let mut sx0 = params.rect_left_px - blur_px;
+            let mut sy0 = params.rect_top_px - blur_px;
+            let mut sx1 = params.rect_left_px + params.rect_w_px + blur_px;
+            let mut sy1 = params.rect_top_px + params.rect_h_px + blur_px + depth_px;
+            for (orb, liq) in params.orbs.iter().zip(params.effects.orb_liquid.iter()) {
+                if (orb.alpha > 0.005 || liq[2] > 0.04) && orb.radius_px > 0.8 {
+                    let stretch = liq[0].abs().max(liq[1].abs()).max(1.0);
+                    let pad = orb.radius_px * stretch + liq[2].max(0.0) * 4.0 + 30.0 * scale;
+                    sx0 = sx0.min(orb.cx_px - pad);
+                    sy0 = sy0.min(orb.cy_px - pad);
+                    sx1 = sx1.max(orb.cx_px + pad);
+                    sy1 = sy1.max(orb.cy_px + pad);
+                }
+            }
+            let cw = params.canvas_w_px.ceil() as i32;
+            let ch = params.canvas_h_px.ceil() as i32;
+            let scissor = RECT {
+                left: (sx0.floor() as i32).clamp(0, cw),
+                top: (sy0.floor() as i32).clamp(0, ch),
+                right: (sx1.ceil() as i32).clamp(0, cw),
+                bottom: (sy1.ceil() as i32).clamp(0, ch),
+            };
+            context.RSSetScissorRects(Some(&[scissor]));
             let vp = D3D11_VIEWPORT {
                 TopLeftX: 0.0,
                 TopLeftY: 0.0,
@@ -230,6 +309,7 @@ impl GlassPipeline {
                 context.PSSetShaderResources(0, Some(&[None]));
             }
             context.Draw(3, 0);
+            context.RSSetScissorRects(None);
             context.PSSetShaderResources(0, Some(&[None]));
             context.OMSetRenderTargets(None, None);
         }

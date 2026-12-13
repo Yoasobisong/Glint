@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Glint — 01-floating-island">
+<defs>
+  <filter id="shadow" x="-40%" y="-40%" width="180%" height="190%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="23"/></filter>
+  <filter id="soft" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="12"/></filter>
+  <linearGradient id="darkTile" x1="180" y1="70" x2="760" y2="950" gradientUnits="userSpaceOnUse"><stop stop-color="#303339"/><stop offset=".36" stop-color="#161a20"/><stop offset="1" stop-color="#0c111a"/></linearGradient>
+  <linearGradient id="lightTile" x1="240" y1="70" x2="740" y2="950" gradientUnits="userSpaceOnUse"><stop stop-color="#ffffff"/><stop offset=".64" stop-color="#eef2f6"/><stop offset="1" stop-color="#d7e0eb"/></linearGradient>
+  <linearGradient id="tileRim" x1="260" y1="60" x2="800" y2="940" gradientUnits="userSpaceOnUse"><stop stop-color="#ffffff" stop-opacity=".23"/><stop offset=".5" stop-color="#ffffff" stop-opacity=".025"/><stop offset="1" stop-color="#b1cbef" stop-opacity=".09"/></linearGradient>
+  <clipPath id="tileClip"><rect x="56" y="56" width="912" height="912" rx="226"/></clipPath>
+
+  <linearGradient id="rimBody" x1="450" y1="342" x2="518" y2="686" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#dde9ed"/><stop offset=".16" stop-color="#7d9da9"/><stop offset=".42" stop-color="#203c4b"/><stop offset=".66" stop-color="#10435b"/><stop offset=".83" stop-color="#6dc5d4"/><stop offset="1" stop-color="#c4f7fc"/>
+  </linearGradient>
+  <linearGradient id="side" x1="450" y1="430" x2="450" y2="715" gradientUnits="userSpaceOnUse"><stop stop-color="#122333"/><stop offset=".72" stop-color="#184960"/><stop offset="1" stop-color="#b1eaf2"/></linearGradient>
+  <linearGradient id="aperture" x1="450" y1="421" x2="540" y2="638" gradientUnits="userSpaceOnUse"><stop stop-color="#08161e"/><stop offset=".56" stop-color="#142833"/><stop offset="1" stop-color="#254b5b"/></linearGradient>
+  <linearGradient id="edge" x1="299" y1="357" x2="691" y2="652" gradientUnits="userSpaceOnUse"><stop stop-color="#ffffff" stop-opacity=".93"/><stop offset=".47" stop-color="#ccecf7" stop-opacity=".17"/><stop offset="1" stop-color="#e8ffff" stop-opacity=".82"/></linearGradient>
+  <linearGradient id="beam" x1="342" y1="495" x2="688" y2="513" gradientUnits="userSpaceOnUse"><stop stop-color="#49a2b8" stop-opacity=".04"/><stop offset=".24" stop-color="#88e9f7"/><stop offset=".59" stop-color="#f0ffff"/><stop offset="1" stop-color="#96dfed" stop-opacity=".04"/></linearGradient>
+  <linearGradient id="reflection" x1="190" y1="377" x2="845" y2="399" gradientUnits="userSpaceOnUse"><stop stop-color="#e8fcff" stop-opacity="0"/><stop offset=".3" stop-color="#ffffff" stop-opacity=".8"/><stop offset=".58" stop-color="#eafcff" stop-opacity=".34"/><stop offset="1" stop-color="#e8fcff" stop-opacity="0"/></linearGradient>
+  <radialGradient id="aura" cx="523" cy="609" r="332" gradientUnits="userSpaceOnUse"><stop stop-color="#4c9bb5" stop-opacity=".12"/><stop offset="1" stop-color="#55a3af" stop-opacity="0"/></radialGradient>
+  <clipPath id="face"><rect x="166" y="355" width="692" height="310" rx="155"/></clipPath>
+</defs>
+<rect x="56" y="68" width="912" height="912" rx="226" fill="#051323" opacity=".2" filter="url(#soft)"/>
+<rect x="56" y="56" width="912" height="912" rx="226" fill="url(#darkTile)"/>
+<g clip-path="url(#tileClip)">
+  <rect x="80" y="80" width="870" height="870" fill="url(#aura)"/>
+  <g transform="rotate(-28 512 512)">
+    <rect x="166" y="398" width="692" height="310" rx="155" fill="#00070c" opacity=".8" filter="url(#shadow)"/>
+    <rect x="166" y="375" width="692" height="310" rx="155" fill="url(#side)"/>
+    <rect x="166" y="355" width="692" height="310" rx="155" fill="url(#rimBody)"/>
+    <rect x="166" y="355" width="692" height="310" rx="155" fill="none" stroke="url(#edge)" stroke-width="4"/>
+    <rect x="227" y="416" width="570" height="187" rx="93.5" fill="url(#aperture)"/>
+    <rect x="227" y="416" width="570" height="187" rx="93.5" fill="none" stroke="#081923" stroke-opacity=".3" stroke-width="5"/>
+    <path d="M246 510C246 566 282 588 333 588H692C740 588 778 562 778 511" fill="none" stroke="#a3edff" stroke-opacity=".22" stroke-width="3"/>
+    <rect x="331" y="500" width="362" height="22" rx="11" fill="#52dff8" opacity=".29" filter="url(#soft)"/>
+    <rect x="326" y="499" width="372" height="16" rx="8" fill="url(#beam)"/>
+    <path d="M206 438C225 397 266 375 321 375H701C761 375 794 393 816 433" fill="none" stroke="url(#reflection)" stroke-width="8" stroke-linecap="round"/>
+  </g>
+</g>
+<rect x="58" y="58" width="908" height="908" rx="224" fill="none" stroke="url(#tileRim)" stroke-width="2"/>
+</svg>

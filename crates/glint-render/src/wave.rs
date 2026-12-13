@@ -18,6 +18,28 @@ fn to_d2d_color(c: Color4) -> D2D1_COLOR_F {
     }
 }
 
+/// Only the fluid rotates with the attachment edge; text and controls stay upright.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_audio_wave_on_edge(factory:&ID2D1Factory1,d2d:&ID2D1DeviceContext,
+    left:f32,top:f32,width:f32,height:f32,radius:f32,wave:&WaveDissolveState,accent:Color4,edge:glint_core::ScreenEdge) {
+    use glint_core::ScreenEdge;
+    use windows::Foundation::Numerics::Matrix3x2;
+    if edge==ScreenEdge::Top {draw_audio_wave(factory,d2d,left,top,width,height,radius,wave,accent);return;}
+    let (a,b,c,d,tx,ty,w,h)=match edge {
+        ScreenEdge::Bottom=>(1.0,0.0,0.0,-1.0,left,top+height,width,height),
+        ScreenEdge::Left=>(0.0,1.0,1.0,0.0,left,top,height,width),
+        ScreenEdge::Right=>(0.0,1.0,-1.0,0.0,left+width,top,height,width),
+        ScreenEdge::Top=>unreachable!(),
+    };
+    let mut old=Matrix3x2::default();unsafe{d2d.GetTransform(&mut old);}
+    let transform=Matrix3x2{M11:a*old.M11+b*old.M21,M12:a*old.M12+b*old.M22,
+        M21:c*old.M11+d*old.M21,M22:c*old.M12+d*old.M22,
+        M31:tx*old.M11+ty*old.M21+old.M31,M32:tx*old.M12+ty*old.M22+old.M32};
+    unsafe{d2d.SetTransform(&transform);}
+    draw_audio_wave(factory,d2d,0.0,0.0,w,h,radius,wave,accent);
+    unsafe{d2d.SetTransform(&old);}
+}
+
 /// Draws the LocalSend-style customizable audio plasma wave clipped cleanly inside the pill.
 /// Automatically fades and recedes into the bottom rim during the ~180 ms expand transition.
 pub fn draw_audio_wave(

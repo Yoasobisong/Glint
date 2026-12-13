@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="Glint — small-size application icon">
+  <defs>
+    <linearGradient id="tile" x1="8" y1="5" x2="49" y2="59" gradientUnits="userSpaceOnUse"><stop stop-color="#303339"/><stop offset=".4" stop-color="#161a20"/><stop offset="1" stop-color="#0c111a"/></linearGradient>
+    <linearGradient id="rear" x1="24" y1="15" x2="43" y2="42" gradientUnits="userSpaceOnUse"><stop stop-color="#c7bfed"/><stop offset="1" stop-color="#7e93d1"/></linearGradient>
+    <linearGradient id="front" x1="18" y1="24" x2="35" y2="49" gradientUnits="userSpaceOnUse"><stop stop-color="#e0f8fb"/><stop offset=".5" stop-color="#9ad8e4"/><stop offset="1" stop-color="#6eb2c9"/></linearGradient>
+  </defs>
+  <rect x="3.5" y="3.5" width="57" height="57" rx="14.125" fill="url(#tile)"/>
+  <g transform="rotate(13 34.875 29.313)">
+    <rect x="21.375" y="15.8" width="26.875" height="28.5625" rx="6.5" fill="#46588d"/>
+    <rect x="21.375" y="14.9375" width="26.875" height="28.5625" rx="6.5" fill="url(#rear)"/>
+    <rect x="21.375" y="14.9375" width="26.875" height="28.5625" rx="6.5" fill="none" stroke="#f0eaff" stroke-opacity=".55" stroke-width=".45"/>
+  </g>
+  <g transform="rotate(-11 28.125 36.625)">
+    <rect x="14.4375" y="24.9" width="27.375" height="25.4375" rx="6.4375" fill="#458da5"/>
+    <rect x="14.4375" y="23.875" width="27.375" height="25.4375" rx="6.4375" fill="url(#front)"/>
+    <rect x="14.4375" y="23.875" width="27.375" height="25.4375" rx="6.4375" fill="none" stroke="#efffff" stroke-opacity=".65" stroke-width=".5"/>
+  </g>
+</svg>

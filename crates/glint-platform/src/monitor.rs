@@ -1,854 +1,705 @@
-use std::collections::HashMap;
-use std::process::Command;
-use std::sync::Arc;
-use std::time::Instant;
+//! On-demand Windows readings. Native objects live on the worker, never on the
+//! animation thread. Ported from BrimDeck's sampler rules; see THIRD_PARTY_NOTICES.
+mod counters;
+mod cpu;
+pub mod frames;
+mod gpu;
+mod icons;
+pub mod location;
+mod network;
+mod processes;
+mod rate_gate;
+mod sensors;
+mod storage;
 
-use glint_core::{DiskVolume, GpuAdapterSample, MonitorSnapshot, ProcEntry};
-use windows::Win32::Foundation::{CloseHandle, FILETIME};
-use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
-    DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3, IDXGIFactory1,
-};
-use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
-    DeleteDC, DeleteObject, SelectObject,
-};
-use windows::Win32::NetworkManagement::IpHelper::{GetIfTable, MIB_IFTABLE};
-use windows::Win32::Storage::FileSystem::{
-    FILE_FLAGS_AND_ATTRIBUTES, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
-};
-use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-};
+use glint_core::{MonitorDemand as D, MonitorRequest, MonitorSnapshot, ProcEntry, ReadingState};
+use rate_gate::rate_read_due;
+use std::ffi::c_void;
+use std::ops::Deref;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-use windows::Win32::System::Performance::{
-    PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PdhAddEnglishCounterW, PdhCloseQuery,
-    PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW,
-};
-use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use windows::Win32::System::ProcessStatus::{K32GetPerformanceInfo, PERFORMANCE_INFORMATION};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-use windows::Win32::System::Threading::{
-    GetProcessTimes, GetSystemTimes, OpenProcess, PROCESS_NAME_FORMAT,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW,
-    TerminateProcess,
-};
-use windows::Win32::UI::Shell::{SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGetFileInfoW};
-use windows::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DestroyIcon, DrawIconEx};
-use windows::core::{Interface, PCWSTR, PWSTR, s, w};
+use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
+use windows::core::{s, w};
 
-const HISTORY_LEN: usize = 60;
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct SystemProcessorPerformanceInformation {
-    idle_time: i64,
-    kernel_time: i64,
-    user_time: i64,
-    dpc_time: i64,
-    interrupt_time: i64,
-    interrupt_count: u32,
-    _pad: u32,
+pub(super) type NtQuery = unsafe extern "system" fn(u32, *mut c_void, u32, *mut u32) -> i32;
+pub(super) fn now_seconds() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
+}
+/// Charts, rates and retry deadlines follow elapsed time even if Windows corrects
+/// its clock. Traffic database queries still use the real wall clock above.
+pub(super) fn sample_seconds() -> f64 {
+    static ORIGIN: OnceLock<(Instant, f64)> = OnceLock::new();
+    let origin = ORIGIN.get_or_init(|| (Instant::now(), now_seconds()));
+    origin.1 + origin.0.elapsed().as_secs_f64()
+}
+/// Own the original aligned allocation: the NT process table contains pointers
+/// into it. Copying its bytes to a new Vec would invalidate those strings.
+pub(super) struct QueryBuffer {
+    data: Vec<u64>,
+    used: usize,
+}
+impl Deref for QueryBuffer {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.data.as_ptr().cast(), self.used) }
+    }
+}
+pub(super) fn query_bytes(
+    nt: Option<NtQuery>,
+    class: u32,
+    initial: usize,
+    maximum: usize,
+) -> Option<QueryBuffer> {
+    let query = nt?;
+    let mut size = initial.min(maximum).max(8);
+    for _ in 0..5 {
+        let mut data = vec![0u64; size.div_ceil(8)];
+        let mut used = 0;
+        let status = unsafe {
+            query(
+                class,
+                data.as_mut_ptr().cast(),
+                (data.len() * 8) as u32,
+                &mut used,
+            )
+        };
+        if status >= 0 && used > 0 && used as usize <= data.len() * 8 {
+            return Some(QueryBuffer {
+                data,
+                used: used as usize,
+            });
+        }
+        if status as u32 != 0xc0000004 {
+            return None;
+        }
+        size = size.checked_mul(2)?.max(used as usize + 256 * 1024);
+        if size > maximum {
+            return None;
+        }
+    }
+    None
+}
+fn nt_query() -> Option<NtQuery> {
+    unsafe {
+        Some(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            NtQuery,
+        >(GetProcAddress(
+            GetModuleHandleW(w!("ntdll.dll")).ok()?,
+            s!("NtQuerySystemInformation"),
+        )?))
+    }
 }
 
-type NtQuerySystemInformationFn = unsafe extern "system" fn(
-    system_information_class: u32,
-    system_information: *mut std::ffi::c_void,
-    system_information_length: u32,
-    return_length: *mut u32,
-) -> i32;
-
-struct GpuTracked {
-    adapter: IDXGIAdapter3,
-    luid_low: u32,
-    luid_high: i32,
-    name: String,
-    short_name: String,
-    history: Vec<f32>,
-}
-
-/// 100% Real native Windows Hardware Monitor:
-/// - True per-logical-core CPU via `ntdll!NtQuerySystemInformation(8)`
-/// - True multi-GPU 3D engine utilization via PDH `\GPU Engine(*)\Utilization Percentage` + DXGI VRAM
-/// - Memory, Bipolar Network KB/s, Fixed Disk volumes
-/// - Dual-column Top 24 CPU/Memory processes with real exe paths, "Open Folder", and "Kill Process"
-pub struct HardwareMonitor {
-    nt_query: Option<NtQuerySystemInformationFn>,
-    prev_core_times: Vec<(i64, i64, i64)>,
-    prev_sys_idle: u64,
-    prev_sys_kernel: u64,
-    prev_sys_user: u64,
-    prev_net_in: u64,
-    prev_net_out: u64,
-    prev_net_at: Option<Instant>,
-    prev_proc_cpu: HashMap<u32, u64>,
-    prev_proc_at: Option<Instant>,
-    cpu_count: usize,
-
-    gpus: Vec<GpuTracked>,
-    pdh_query: isize,
-    pdh_gpu_counter: isize,
-    pdh_primed: bool,
-
-    cpu_hist: Vec<f32>,
-    mem_hist: Vec<f32>,
-    down_hist: Vec<f32>,
-    up_hist: Vec<f32>,
-    icon_cache: HashMap<String, Option<Arc<Vec<u8>>>>,
+#[derive(Default)]
+struct Shared {
+    request: MonitorRequest,
+    stopped: bool,
     snapshot: MonitorSnapshot,
 }
-
-impl Drop for HardwareMonitor {
-    fn drop(&mut self) {
-        if self.pdh_query != 0 {
-            unsafe {
-                let _ = PdhCloseQuery(self.pdh_query);
+pub struct HardwareMonitor {
+    shared: Arc<(Mutex<Shared>, Condvar)>,
+    snapshot: MonitorSnapshot,
+    worker: Option<std::thread::JoinHandle<()>>,
+    failed_worker_reported: bool,
+}
+impl Default for HardwareMonitor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl HardwareMonitor {
+    pub fn new() -> Self {
+        let shared = Arc::new((Mutex::new(Shared::default()), Condvar::new()));
+        let work = shared.clone();
+        let worker = std::thread::Builder::new()
+            .name("Glint system readings".into())
+            .spawn(move || run_worker(work))
+            .ok();
+        Self {
+            shared,
+            snapshot: MonitorSnapshot::default(),
+            worker,
+            failed_worker_reported: false,
+        }
+    }
+    pub fn request(&mut self, request: MonitorRequest) {
+        let (lock, wake) = &*self.shared;
+        if let Ok(mut s) = lock.lock() {
+            if s.request != request {
+                s.request = request;
+                wake.notify_one();
             }
         }
     }
-}
-
-impl HardwareMonitor {
-    pub fn new() -> Self {
-        let cpu_count = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(8);
-        let nt_query = load_nt_query_system_information();
-        let gpus = enumerate_hardware_gpus();
-        let (pdh_query, pdh_gpu_counter) = open_pdh_gpu_engine_query();
-
-        let mut me = Self {
-            nt_query,
-            prev_core_times: Vec::new(),
-            prev_sys_idle: 0,
-            prev_sys_kernel: 0,
-            prev_sys_user: 0,
-            prev_net_in: 0,
-            prev_net_out: 0,
-            prev_net_at: None,
-            prev_proc_cpu: HashMap::with_capacity(160),
-            prev_proc_at: None,
-            cpu_count,
-            gpus,
-            pdh_query,
-            pdh_gpu_counter,
-            pdh_primed: false,
-            cpu_hist: vec![0.0; HISTORY_LEN],
-            mem_hist: vec![0.0; HISTORY_LEN],
-            down_hist: vec![0.0; HISTORY_LEN],
-            up_hist: vec![0.0; HISTORY_LEN],
-            icon_cache: HashMap::with_capacity(64),
-            snapshot: MonitorSnapshot::default(),
-        };
-        me.sample(false);
-        me
+    /// A non-blocking handoff; None means the worker has not published a newer sample.
+    pub fn poll(&mut self) -> Option<MonitorSnapshot> {
+        if self.worker.as_ref().is_some_and(|w| w.is_finished()) || self.worker.is_none() {
+            if !self.failed_worker_reported {
+                self.failed_worker_reported = true;
+                self.snapshot.revision = self.snapshot.revision.wrapping_add(1).max(1);
+                self.snapshot.cpu_state = ReadingState::Unavailable("监控读取任务已停止，当前不是实时读数".into());
+                self.snapshot.mem_state = self.snapshot.cpu_state.clone();
+                self.snapshot.net_state = self.snapshot.cpu_state.clone();
+                self.snapshot.disk_state = self.snapshot.cpu_state.clone();
+                self.snapshot.process_state = self.snapshot.cpu_state.clone();
+                self.snapshot.gpus.clear(); self.snapshot.cpu_temperature = None;
+                self.snapshot.power = Default::default(); self.snapshot.frames = Default::default();
+                return Some(self.snapshot.clone());
+            }
+            return None;
+        }
+        let (lock, _) = &*self.shared;
+        let shared = lock.try_lock().ok()?;
+        if shared.snapshot.revision == self.snapshot.revision {
+            return None;
+        }
+        self.snapshot = shared.snapshot.clone();
+        Some(self.snapshot.clone())
     }
-
     pub fn snapshot(&self) -> &MonitorSnapshot {
         &self.snapshot
     }
-
+    /// Compatibility with callers outside the island. It schedules a reading,
+    /// but never waits for hardware on the caller's thread.
     pub fn sample(&mut self, include_processes: bool) -> MonitorSnapshot {
-        let (cpu_total, cpu_cores) = self.sample_cpu_real();
-        let (mem_used_gb, mem_total_gb, mem_pct) = sample_memory();
-        let gpu_samples = self.sample_gpus_real();
-        let (down_kbps, up_kbps) = self.sample_network();
-        let disks = sample_disks();
-
-        push_ring(&mut self.cpu_hist, (cpu_total / 100.0).clamp(0.0, 1.0));
-        push_ring(&mut self.mem_hist, (mem_pct / 100.0).clamp(0.0, 1.0));
-        push_ring(&mut self.down_hist, (down_kbps / 10_240.0).clamp(0.0, 1.0));
-        push_ring(&mut self.up_hist, (up_kbps / 4_096.0).clamp(0.0, 1.0));
-
-        let (top_cpu_procs, top_mem_procs) = if include_processes {
-            self.sample_processes()
-        } else {
-            (
-                self.snapshot.top_cpu_procs.clone(),
-                self.snapshot.top_mem_procs.clone(),
-            )
-        };
-
-        let primary_gpu = gpu_samples.first();
-        self.snapshot = MonitorSnapshot {
-            cpu_percent: cpu_total,
-            cpu_cores,
-            cpu_history: self.cpu_hist.clone(),
-            mem_used_gb,
-            mem_total_gb,
-            mem_percent: mem_pct,
-            mem_history: self.mem_hist.clone(),
-            gpu_name: primary_gpu
-                .map(|g| g.name.clone())
-                .unwrap_or_else(|| "GPU".to_string()),
-            gpu_percent: primary_gpu.map(|g| g.util_percent).unwrap_or(0.0),
-            gpu_vram_used_gb: primary_gpu.map(|g| g.vram_used_gb).unwrap_or(0.0),
-            gpu_vram_total_gb: primary_gpu.map(|g| g.vram_total_gb).unwrap_or(0.0),
-            gpu_history: primary_gpu
-                .map(|g| g.history.clone())
-                .unwrap_or_else(|| vec![0.0; HISTORY_LEN]),
-            gpus: gpu_samples,
-            net_down_kbps: down_kbps,
-            net_up_kbps: up_kbps,
-            net_down_history: self.down_hist.clone(),
-            net_up_history: self.up_hist.clone(),
-            disks,
-            top_cpu_procs,
-            top_mem_procs,
-        };
+        self.request(MonitorRequest {
+            demand: D(D::CPU
+                | D::GPU
+                | D::MEMORY
+                | D::NETWORK
+                | D::DISKS
+                | if include_processes { D::PROCESSES } else { 0 }),
+            ..Default::default()
+        });
+        self.poll();
         self.snapshot.clone()
     }
-
-    pub fn kill_process(pid: u32) -> bool {
-        if pid <= 4 {
-            return false;
-        }
-        unsafe {
-            let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, pid) else {
-                return false;
-            };
-            let ok = TerminateProcess(h, 1).is_ok();
-            let _ = CloseHandle(h);
-            ok
-        }
+    pub fn terminate_selected(entry: &ProcEntry) -> Result<usize, String> {
+        processes::terminate_selected(entry)
     }
-
-    pub fn open_process_location(exe_path: &str) {
-        if exe_path.is_empty() {
-            return;
-        }
-        let arg = format!("/select,\"{exe_path}\"");
-        let _ = Command::new("explorer.exe").arg(arg).spawn();
-    }
-
-    fn sample_cpu_real(&mut self) -> (f32, Vec<f32>) {
-        // 1. Try true per-logical-core kernel counters via NtQuerySystemInformation(8)
-        if let Some(nt_fn) = self.nt_query {
-            let max_cores = self.cpu_count.clamp(1, 128);
-            let mut buf = vec![SystemProcessorPerformanceInformation::default(); max_cores];
-            let byte_len =
-                (buf.len() * std::mem::size_of::<SystemProcessorPerformanceInformation>()) as u32;
-            let mut ret_len = 0u32;
-            let status = unsafe {
-                nt_fn(
-                    8, // SystemProcessorPerformanceInformation
-                    buf.as_mut_ptr() as *mut _,
-                    byte_len,
-                    &mut ret_len,
-                )
-            };
-            if status >= 0 && ret_len > 0 {
-                let count = (ret_len as usize
-                    / std::mem::size_of::<SystemProcessorPerformanceInformation>())
-                    .min(buf.len());
-                let cur: Vec<(i64, i64, i64)> = buf[..count]
-                    .iter()
-                    .map(|c| (c.idle_time, c.kernel_time, c.user_time))
-                    .collect();
-                let mut loads = vec![0.0_f32; count];
-                if self.prev_core_times.len() == count {
-                    let mut sum = 0.0_f32;
-                    for i in 0..count {
-                        let di = (cur[i].0 - self.prev_core_times[i].0).max(0) as f64;
-                        let dk = (cur[i].1 - self.prev_core_times[i].1).max(0) as f64;
-                        let du = (cur[i].2 - self.prev_core_times[i].2).max(0) as f64;
-                        // Kernel time includes idle time on Windows
-                        let total = dk + du;
-                        let busy = (total - di).max(0.0);
-                        let pct = if total > 0.0 {
-                            (busy / total * 100.0).clamp(0.0, 100.0) as f32
-                        } else {
-                            0.0
-                        };
-                        loads[i] = pct;
-                        sum += pct;
-                    }
-                    self.prev_core_times = cur;
-                    let avg = if count > 0 { sum / count as f32 } else { 0.0 };
-                    return (avg.clamp(0.0, 100.0), loads);
-                }
-                self.prev_core_times = cur;
-            }
-        }
-
-        // 2. Fallback to GetSystemTimes total CPU
-        let total = self.sample_cpu_total_fallback();
-        (total, vec![total; self.cpu_count.min(32)])
-    }
-
-    fn sample_cpu_total_fallback(&mut self) -> f32 {
-        unsafe {
-            let mut idle = FILETIME::default();
-            let mut kernel = FILETIME::default();
-            let mut user = FILETIME::default();
-            if GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)).is_err() {
-                return 0.0;
-            }
-            let i = ft_to_u64(idle);
-            let k = ft_to_u64(kernel);
-            let u = ft_to_u64(user);
-            let res = if self.prev_sys_kernel > 0 {
-                let di = i.saturating_sub(self.prev_sys_idle);
-                let dk = k.saturating_sub(self.prev_sys_kernel);
-                let du = u.saturating_sub(self.prev_sys_user);
-                let total = dk.saturating_add(du);
-                if total > 0 {
-                    ((total.saturating_sub(di)) as f64 / total as f64 * 100.0) as f32
-                } else {
-                    0.0
-                }
-            } else {
-                0.0
-            };
-            self.prev_sys_idle = i;
-            self.prev_sys_kernel = k;
-            self.prev_sys_user = u;
-            res.clamp(0.0, 100.0)
-        }
-    }
-
-    fn sample_gpus_real(&mut self) -> Vec<GpuAdapterSample> {
-        // Read true per-adapter GPU 3D engine utilization via PDH (matching Task Manager & BrimDeck GpuProvider)
-        let mut util_by_luid: HashMap<(i32, u32), f32> = HashMap::new();
-        if self.pdh_query != 0 && self.pdh_gpu_counter != 0 {
-            unsafe {
-                if PdhCollectQueryData(self.pdh_query) == 0 {
-                    if self.pdh_primed {
-                        let mut buf_size = 0u32;
-                        let mut item_count = 0u32;
-                        let _ = PdhGetFormattedCounterArrayW(
-                            self.pdh_gpu_counter,
-                            PDH_FMT_DOUBLE,
-                            &mut buf_size,
-                            &mut item_count,
-                            None,
-                        );
-                        if buf_size > 0 && item_count > 0 && buf_size < 4 * 1024 * 1024 {
-                            let mut raw = vec![0u8; buf_size as usize];
-                            let items_ptr = raw.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
-                            if PdhGetFormattedCounterArrayW(
-                                self.pdh_gpu_counter,
-                                PDH_FMT_DOUBLE,
-                                &mut buf_size,
-                                &mut item_count,
-                                Some(items_ptr),
-                            ) == 0
-                            {
-                                let items =
-                                    std::slice::from_raw_parts(items_ptr, item_count as usize);
-                                // Per (luid, engtype) sum across processes, then take busiest engine per adapter
-                                let mut by_eng: HashMap<(i32, u32, String), f64> = HashMap::new();
-                                for it in items {
-                                    if it.FmtValue.CStatus != 0 || it.szName.0.is_null() {
-                                        continue;
-                                    }
-                                    let val = it.FmtValue.Anonymous.doubleValue;
-                                    if !val.is_finite() || val <= 0.0 {
-                                        continue;
-                                    }
-                                    let name = it.szName.to_string().unwrap_or_default();
-                                    if let Some((hi, lo, eng)) = parse_pdh_gpu_instance(&name) {
-                                        *by_eng.entry((hi, lo, eng)).or_insert(0.0) += val;
-                                    }
-                                }
-                                for ((hi, lo, _), sum) in by_eng {
-                                    let e = util_by_luid.entry((hi, lo)).or_insert(0.0);
-                                    *e = e.max((sum as f32).clamp(0.0, 100.0));
-                                }
-                            }
-                        }
-                    } else {
-                        self.pdh_primed = true;
-                    }
-                }
-            }
-        }
-
-        let mut out = Vec::with_capacity(self.gpus.len());
-        for g in &mut self.gpus {
-            let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
-            let (used_gb, budget_gb) = unsafe {
-                if g.adapter
-                    .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info)
-                    .is_ok()
-                {
-                    (
-                        info.CurrentUsage as f32 / (1024.0 * 1024.0 * 1024.0),
-                        (info.Budget.max(1) as f32) / (1024.0 * 1024.0 * 1024.0),
-                    )
-                } else {
-                    (0.0, 0.0)
-                }
-            };
-            let util = util_by_luid
-                .get(&(g.luid_high, g.luid_low))
-                .copied()
-                .unwrap_or_else(|| {
-                    if budget_gb > 0.1 {
-                        (used_gb / budget_gb * 100.0).clamp(0.0, 100.0)
-                    } else {
-                        0.0
-                    }
-                });
-            push_ring(&mut g.history, (util / 100.0).clamp(0.0, 1.0));
-            out.push(GpuAdapterSample {
-                name: g.name.clone(),
-                short_name: g.short_name.clone(),
-                util_percent: util,
-                vram_used_gb: used_gb,
-                vram_total_gb: budget_gb,
-                history: g.history.clone(),
-            });
-        }
-        out
-    }
-
-    fn sample_network(&mut self) -> (f32, f32) {
-        unsafe {
-            let mut size: u32 = 0;
-            let _ = GetIfTable(None, &mut size, false);
-            if size == 0 || size > 4 * 1024 * 1024 {
-                return (0.0, 0.0);
-            }
-            let mut buf = vec![0u8; size as usize];
-            let ptr = buf.as_mut_ptr() as *mut MIB_IFTABLE;
-            if GetIfTable(Some(ptr), &mut size, false) != 0 {
-                return (0.0, 0.0);
-            }
-            let count = (*ptr).dwNumEntries as usize;
-            let rows = std::slice::from_raw_parts((*ptr).table.as_ptr(), count);
-            let mut total_in = 0u64;
-            let mut total_out = 0u64;
-            for r in rows {
-                if r.dwType == 24 {
-                    continue;
-                }
-                total_in = total_in.saturating_add(r.dwInOctets as u64);
-                total_out = total_out.saturating_add(r.dwOutOctets as u64);
-            }
-            let now = Instant::now();
-            let (down, up) = if let Some(prev) = self.prev_net_at {
-                let dt = now.duration_since(prev).as_secs_f32().max(0.1);
-                let din = total_in.saturating_sub(self.prev_net_in) as f32 / 1024.0 / dt;
-                let dout = total_out.saturating_sub(self.prev_net_out) as f32 / 1024.0 / dt;
-                (din, dout)
-            } else {
-                (0.0, 0.0)
-            };
-            self.prev_net_in = total_in;
-            self.prev_net_out = total_out;
-            self.prev_net_at = Some(now);
-            (down.max(0.0), up.max(0.0))
-        }
-    }
-
-    fn sample_processes(&mut self) -> (Vec<ProcEntry>, Vec<ProcEntry>) {
-        let now = Instant::now();
-        let elapsed_100ns = self
-            .prev_proc_at
-            .map(|t| (now.duration_since(t).as_secs_f64() * 10_000_000.0).max(1.0))
-            .unwrap_or(10_000_000.0);
-        let cores = self.cpu_count.max(1) as f64;
-        let mut next_cpu_map = HashMap::with_capacity(160);
-        let mut all = Vec::with_capacity(160);
-
-        unsafe {
-            let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-                return (Vec::new(), Vec::new());
-            };
-            let mut pe = PROCESSENTRY32W {
-                dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-                ..Default::default()
-            };
-            if Process32FirstW(snap, &mut pe).is_ok() {
-                let mut path_buf = [0u16; 320];
-                loop {
-                    let pid = pe.th32ProcessID;
-                    if pid > 4 {
-                        if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
-                            let mut pmc = PROCESS_MEMORY_COUNTERS {
-                                cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
-                                ..Default::default()
-                            };
-                            let mem_mb = if GetProcessMemoryInfo(
-                                h,
-                                &mut pmc,
-                                std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
-                            )
-                            .is_ok()
-                            {
-                                pmc.WorkingSetSize as f32 / (1024.0 * 1024.0)
-                            } else {
-                                0.0
-                            };
-
-                            let (mut c, mut e, mut k, mut u) = (
-                                FILETIME::default(),
-                                FILETIME::default(),
-                                FILETIME::default(),
-                                FILETIME::default(),
-                            );
-                            let mut cpu_pct = 0.0_f32;
-                            if GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u).is_ok() {
-                                let total = ft_to_u64(k).saturating_add(ft_to_u64(u));
-                                if let Some(&prev) = self.prev_proc_cpu.get(&pid) {
-                                    let delta = total.saturating_sub(prev) as f64;
-                                    cpu_pct = ((delta / (elapsed_100ns * cores)) * 100.0)
-                                        .clamp(0.0, 100.0) as f32;
-                                }
-                                next_cpu_map.insert(pid, total);
-                            }
-
-                            let mut plen = path_buf.len() as u32;
-                            let exe_path = if QueryFullProcessImageNameW(
-                                h,
-                                PROCESS_NAME_FORMAT(0),
-                                PWSTR(path_buf.as_mut_ptr()),
-                                &mut plen,
-                            )
-                            .is_ok()
-                            {
-                                String::from_utf16_lossy(&path_buf[..plen as usize])
-                            } else {
-                                String::new()
-                            };
-                            let _ = CloseHandle(h);
-
-                            let end = pe
-                                .szExeFile
-                                .iter()
-                                .position(|&ch| ch == 0)
-                                .unwrap_or(pe.szExeFile.len());
-                            let name = String::from_utf16_lossy(&pe.szExeFile[..end]);
-                            let clean = name.strip_suffix(".exe").unwrap_or(&name).to_string();
-                            all.push(ProcEntry {
-                                pid,
-                                name: clean,
-                                exe_path,
-                                cpu_percent: cpu_pct,
-                                mem_mb,
-                                icon_bgra: None,
-                            });
-                        }
-                    }
-                    if Process32NextW(snap, &mut pe).is_err() {
-                        break;
-                    }
-                }
-            }
-            let _ = CloseHandle(snap);
-        }
-
-        self.prev_proc_cpu = next_cpu_map;
-        self.prev_proc_at = Some(now);
-
-        let mut by_cpu = all.clone();
-        by_cpu.sort_by(|a, b| {
-            b.cpu_percent
-                .partial_cmp(&a.cpu_percent)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| {
-                    b.mem_mb
-                        .partial_cmp(&a.mem_mb)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-        });
-        by_cpu.truncate(24);
-
-        all.sort_by(|a, b| {
-            b.mem_mb
-                .partial_cmp(&a.mem_mb)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        all.truncate(24);
-
-        // Attach cached 16x16 real Windows shell EXE icons for visible top processes
-        for p in by_cpu.iter_mut().chain(all.iter_mut()) {
-            if !p.exe_path.is_empty() {
-                p.icon_bgra = self.get_or_extract_icon(&p.exe_path);
-            }
-        }
-
-        (by_cpu, all)
-    }
-
-    fn get_or_extract_icon(&mut self, exe_path: &str) -> Option<Arc<Vec<u8>>> {
-        let key = exe_path.to_ascii_lowercase();
-        if let Some(cached) = self.icon_cache.get(&key) {
-            return cached.clone();
-        }
-        if self.icon_cache.len() >= 256 {
-            self.icon_cache.clear();
-        }
-        let extracted = extract_exe_icon_16x16(exe_path);
-        self.icon_cache.insert(key, extracted.clone());
-        extracted
+    pub fn open_process_location(exe_path: &str) -> Result<location::LocationTask, String> {
+        location::request(exe_path)
     }
 }
-
-/// Extracts a crisp 16x16 premultiplied BGRA icon from a Windows executable using `SHGetFileInfoW`.
-fn extract_exe_icon_16x16(exe_path: &str) -> Option<Arc<Vec<u8>>> {
-    let mut wide: Vec<u16> = exe_path.encode_utf16().collect();
-    wide.push(0);
-    unsafe {
-        let mut shfi = SHFILEINFOW::default();
-        let res = SHGetFileInfoW(
-            PCWSTR(wide.as_ptr()),
-            FILE_FLAGS_AND_ATTRIBUTES(0),
-            Some(&mut shfi),
-            std::mem::size_of::<SHFILEINFOW>() as u32,
-            SHGFI_ICON | SHGFI_SMALLICON,
-        );
-        if res == 0 || shfi.hIcon.0.is_null() {
-            return None;
+impl Drop for HardwareMonitor {
+    fn drop(&mut self) {
+        let (lock, wake) = &*self.shared;
+        if let Ok(mut s) = lock.lock() {
+            s.stopped = true;
+            wake.notify_one();
         }
-        let hicon = shfi.hIcon;
-        let out = rasterize_hicon_16x16(hicon);
-        let _ = DestroyIcon(hicon);
-        out
+        // A storage/shell provider may be slow. Do not block app shutdown on it.
+        if self.worker.as_ref().is_some_and(|w| w.is_finished()) {
+            if let Some(w) = self.worker.take() {
+                let _ = w.join();
+            }
+        }
     }
 }
+pub fn gpu_choices() -> Vec<(String, String)> {
+    gpu::choices()
+}
+pub fn drive_choices() -> Vec<String> {
+    storage::choices()
+}
 
-unsafe fn rasterize_hicon_16x16(
-    hicon: windows::Win32::UI::WindowsAndMessaging::HICON,
-) -> Option<Arc<Vec<u8>>> {
-    unsafe {
-        let dc = CreateCompatibleDC(None);
-        if dc.0.is_null() {
-            return None;
-        }
-        let render_on_bg = |bg: u8| -> Option<Vec<u8>> {
-            let bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: 16,
-                    biHeight: -16, // top-down
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
+struct Sampler {
+    nt: Option<NtQuery>,
+    cpu: cpu::CpuReader,
+    // BrimDeck keeps these queries independent: adding GPU/power counters must
+    // not re-prime CPU deltas or let a slow provider invalidate another one.
+    cpu_pdh: counters::Counters,
+    gpu_pdh: counters::Counters,
+    power_pdh: counters::Counters,
+    cpu_at: Option<f64>,
+    gpu_at: Option<f64>,
+    power_at: Option<f64>,
+    gpu: gpu::GpuReader,
+    network: network::NetworkReader,
+    sensors: sensors::SensorReader,
+    storage: storage::StorageReader,
+    processes: processes::ProcessReader,
+    frames: frames::FrameReader,
+    old: MonitorRequest,
+    snapshot: MonitorSnapshot,
+}
+impl Sampler {
+    fn new() -> Self {
+        Self {
+            nt: nt_query(),
+            cpu: cpu::CpuReader::new(),
+            cpu_pdh: Default::default(),
+            gpu_pdh: Default::default(),
+            power_pdh: Default::default(),
+            cpu_at: None,
+            gpu_at: None,
+            power_at: None,
+            gpu: Default::default(),
+            network: Default::default(),
+            sensors: Default::default(),
+            storage: Default::default(),
+            processes: Default::default(),
+            frames: Default::default(),
+            old: Default::default(),
+            snapshot: MonitorSnapshot {
+                cpu_name: cpu::cpu_name(),
                 ..Default::default()
-            };
-            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-            let Ok(hbmp) = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
-                return None;
-            };
-            if bits.is_null() {
-                let _ = DeleteObject(hbmp);
-                return None;
-            }
-            let slice = std::slice::from_raw_parts_mut(bits as *mut u8, 16 * 16 * 4);
-            slice.fill(bg);
-            let old = SelectObject(dc, hbmp);
-            let ok = DrawIconEx(dc, 0, 0, hicon, 16, 16, 0, None, DI_NORMAL).is_ok();
-            let result = if ok { Some(slice.to_vec()) } else { None };
-            SelectObject(dc, old);
-            let _ = DeleteObject(hbmp);
-            result
-        };
-
-        let on_black = render_on_bg(0x00);
-        let on_white = render_on_bg(0xFF);
-        let _ = DeleteDC(dc);
-
-        let (black, white) = (on_black?, on_white?);
-        let mut pbgra = vec![0u8; 16 * 16 * 4];
-        let mut any_visible = false;
-        for i in (0..pbgra.len()).step_by(4) {
-            // Double-background alpha recovery works identically for 32-bit alpha & legacy AND-mask icons!
-            // On black: out = C_premul; on white: out = C_premul + (255 - A)
-            // => A = 255 - (white - black)
-            let db = white[i].saturating_sub(black[i]);
-            let dg = white[i + 1].saturating_sub(black[i + 1]);
-            let dr = white[i + 2].saturating_sub(black[i + 2]);
-            let diff = ((db as u16 + dg as u16 + dr as u16) / 3) as u8;
-            let a = 255u8.saturating_sub(diff);
-            if a > 0 {
-                any_visible = true;
-            }
-            pbgra[i] = black[i].min(a);
-            pbgra[i + 1] = black[i + 1].min(a);
-            pbgra[i + 2] = black[i + 2].min(a);
-            pbgra[i + 3] = a;
+            },
         }
-        if any_visible {
-            Some(Arc::new(pbgra))
+    }
+    fn rest(&mut self) {
+        self.cpu_pdh.close();
+        self.gpu_pdh.close();
+        self.power_pdh.close();
+        self.cpu_at = None;
+        self.gpu_at = None;
+        self.power_at = None;
+        self.cpu.prime(self.nt);
+        self.network.prime();
+        self.processes.rest();
+        self.gpu.rest();
+        self.sensors.rest();
+        self.storage.rest();
+        self.frames.stop();
+        self.old = MonitorRequest::default();
+    }
+    #[cfg(test)]
+    fn read(&mut self, request: MonitorRequest) -> bool {
+        self.read_with_publish(request,|_|{})
+    }
+    fn read_with_publish(&mut self, request: MonitorRequest, mut publish_base:impl FnMut(&MonitorSnapshot)) -> bool {
+        let d = request.demand;
+        let added = d.0 & !self.old.demand.0;
+        if added & D::CPU != 0 {
+            self.cpu.prime(self.nt);
+            self.cpu_at = None;
+            // Keep real readings/history across idle and page switches.
+            if !self.snapshot.cpu_state.ready(){self.snapshot.cpu_state = ReadingState::Waiting;}
+        }
+        if added & D::NETWORK != 0 {
+            self.network.prime();
+            self.snapshot.net_down_track.clear();
+            self.snapshot.net_up_track.clear();
+        }
+        if added & D::PROCESSES != 0 {
+            self.processes.rest();
+        }
+        if added & D::POWER != 0 {
+            self.snapshot.power = Default::default();
+            self.power_at = None;
+        }
+        if added & D::FRAMES != 0 {
+            self.snapshot.frames = Default::default();
+        }
+        self.snapshot.sampled_at = sample_seconds();
+        if d.has(D::PROCESSES) {
+            if self.processes.read(self.nt,self.cpu.count,&mut self.snapshot,request.hold_processes) {
+                if !self.processes.needs_prime()&&d.has(D::CPU)&&!self.snapshot.cpu_state.ready()
+                    &&rate_read_due(&mut self.cpu_at,self.snapshot.sampled_at) {
+                    // The same initial 300 ms window already warmed the kernel
+                    // CPU baseline. Show it alongside process CPU before PDH joins.
+                    self.cpu.read(self.nt,&mut self.cpu_pdh,false,&mut self.snapshot);
+                }
+                if d.has(D::MEMORY){sample_memory(&mut self.snapshot);}
+                self.snapshot.revision=self.snapshot.revision.wrapping_add(1).max(1);
+                publish_base(&self.snapshot);
+            }
+            if self.processes.needs_prime() {
+                // Establish the process delta window first. Counter attachment,
+                // sensors and icon extraction must not delay its second sample.
+                self.old=request;
+                return true;
+            }
+        } else if self.old.demand.has(D::PROCESSES) {
+            self.processes.rest();
+            // Keep the last real rows while off-page; a returning page can
+            // paint them immediately while a fresh, identity-checked delta warms.
+        }
+        let mut cpu_paths = Vec::new();
+        if d.has(D::CPU) {
+            cpu_paths.extend([counters::CPU, counters::PERF, counters::FREQ]);
+            if self.cpu.hypervisor {
+                cpu_paths.push(counters::HV);
+            }
         } else {
-            None
+            self.cpu_at = None;
         }
-    }
-}
-
-fn load_nt_query_system_information() -> Option<NtQuerySystemInformationFn> {
-    unsafe {
-        let hmod = GetModuleHandleW(w!("ntdll.dll")).ok()?;
-        let proc = GetProcAddress(hmod, s!("NtQuerySystemInformation"))?;
-        Some(std::mem::transmute::<_, NtQuerySystemInformationFn>(proc))
-    }
-}
-
-fn open_pdh_gpu_engine_query() -> (isize, isize) {
-    unsafe {
-        let mut query: isize = 0;
-        if PdhOpenQueryW(PCWSTR::null(), 0, &mut query) != 0 {
-            return (0, 0);
-        }
-        let mut counter: isize = 0;
-        if PdhAddEnglishCounterW(
-            query,
-            w!("\\GPU Engine(*)\\Utilization Percentage"),
-            0,
-            &mut counter,
-        ) != 0
-        {
-            let _ = PdhCloseQuery(query);
-            return (0, 0);
-        }
-        let _ = PdhCollectQueryData(query);
-        (query, counter)
-    }
-}
-
-/// Parses `pid_1234_luid_0x00000000_0x00012A34_phys_0_eng_0_engtype_3D` -> `(hi, lo, "3D")`.
-fn parse_pdh_gpu_instance(inst: &str) -> Option<(i32, u32, String)> {
-    let luid_pos = inst.find("luid_0x")?;
-    let rest = &inst[luid_pos + 7..];
-    let hi_hex = rest.get(0..8)?;
-    let lo_pos = rest.find("_0x")?;
-    let lo_hex = rest.get(lo_pos + 3..lo_pos + 11)?;
-    let hi = u32::from_str_radix(hi_hex, 16).ok()? as i32;
-    let lo = u32::from_str_radix(lo_hex, 16).ok()?;
-    let eng = inst
-        .find("engtype_")
-        .map(|i| inst[i + 8..].to_string())
-        .unwrap_or_else(|| "3D".to_string());
-    Some((hi, lo, eng))
-}
-
-fn enumerate_hardware_gpus() -> Vec<GpuTracked> {
-    let mut out = Vec::new();
-    unsafe {
-        let Ok(factory): windows::core::Result<IDXGIFactory1> = CreateDXGIFactory1() else {
-            return out;
+        let gpu_paths: &[&str] = if d.has(D::GPU) || d.has(D::POWER) {
+            &[counters::GPU, counters::VRAM, counters::SHARED]
+        } else {
+            self.gpu_at = None;
+            &[]
         };
-        for idx in 0..8u32 {
-            let Ok(adapter) = factory.EnumAdapters1(idx) else {
+        let power_paths: &[&str] = if d.has(D::POWER) {
+            &[counters::ENERGY, counters::POWER]
+        } else {
+            self.power_at = None;
+            &[]
+        };
+        let mut prime = self.cpu_pdh.set(&cpu_paths);
+        prime |= self.gpu_pdh.set(gpu_paths);
+        prime |= self.power_pdh.set(power_paths);
+        self.snapshot.sampled_at = sample_seconds();
+        let now = self.snapshot.sampled_at;
+        if d.has(D::CPU) && rate_read_due(&mut self.cpu_at, now) {
+            let collected = self.cpu_pdh.collect();
+            self.cpu
+                .read(self.nt, &mut self.cpu_pdh, collected, &mut self.snapshot);
+        }
+        if d.has(D::MEMORY) {
+            sample_memory(&mut self.snapshot);
+        }
+        // A slow optional provider must not hold the cheap CPU/memory figures.
+        if d.has(D::CPU)||d.has(D::MEMORY) {
+            self.snapshot.revision=self.snapshot.revision.wrapping_add(1).max(1);
+            publish_base(&self.snapshot);
+        }
+        if (d.has(D::GPU) || d.has(D::POWER)) && rate_read_due(&mut self.gpu_at, now) {
+            let collected = self.gpu_pdh.collect();
+            self.snapshot.gpus = self.gpu.read(
+                &mut self.gpu_pdh,
+                collected,
+                self.snapshot.sampled_at,
+                request.gpu_source,
+                d.has(D::TEMPERATURES),
+                d.has(D::POWER),
+            );
+            self.snapshot.automatic_gpu_key = self.gpu.automatic_gpu_key();
+            if let Some(g) = glint_core::select_monitor_gpu(&self.snapshot.gpus, self.snapshot.automatic_gpu_key.as_deref()) {
+                self.snapshot.gpu_name = g.name.clone();
+                self.snapshot.gpu_percent = g.util_percent;
+                self.snapshot.gpu_vram_used_gb = g.vram_used_gb;
+                self.snapshot.gpu_vram_total_gb = g.vram_total_gb;
+                self.snapshot.gpu_history = g.history.clone();
+            }
+        }
+        if d.has(D::NETWORK) {
+            self.network.sample(
+                &mut self.snapshot,
+                request.traffic_period,
+                request.traffic_periods,
+            );
+        }
+        if d.has(D::DISKS) {
+            self.storage
+                .sample(&mut self.snapshot, d.has(D::TEMPERATURES));
+        }
+        let extra_bridge = self.snapshot.gpus.iter().any(|g| {
+            d.has(D::TEMPERATURES) && g.temperature.is_none()
+                || d.has(D::POWER)
+                    && g.kind == glint_core::GpuKind::Discrete
+                    && g.board_watts.is_none()
+        });
+        let sensor = self.sensors.read(
+            self.snapshot.sampled_at,
+            d.has(D::TEMPERATURES) && d.has(D::CPU),
+            d.has(D::POWER),
+            extra_bridge && (d.has(D::GPU) || d.has(D::POWER)),
+        );
+        self.snapshot.cpu_temperature = sensor.cpu_temperature;
+        self.snapshot.cpu_temperature_source = sensor.source.clone();
+        if d.has(D::TEMPERATURES) || d.has(D::POWER) {
+            sensors::apply_bridge_gpus(&sensor, &mut self.snapshot.gpus);
+        }
+        if !d.has(D::TEMPERATURES) {
+            for g in &mut self.snapshot.gpus {
+                g.temperature = None;
+            }
+        }
+        if d.has(D::POWER) || d.has(D::BATTERY) {
+            self.snapshot.battery = sensors::battery();
+        }
+        if d.has(D::POWER) && rate_read_due(&mut self.power_at, now) {
+            let collected = self.power_pdh.collect();
+            let energy = self.power_pdh.read(counters::ENERGY, collected);
+            let meter = self.power_pdh.read(counters::POWER, collected);
+            sensors::resolve_power(&mut self.snapshot, &sensor, &energy, &meter);
+        }
+        if d.has(D::PROCESSES) {self.processes.resolve(&mut self.snapshot);}
+        if d.has(D::FRAMES) {
+            self.frames.sample(&mut self.snapshot);
+        } else {
+            self.frames.stop();
+        }
+        self.old = request;
+        self.snapshot.revision = self.snapshot.revision.wrapping_add(1).max(1);
+        // A network-only collapsed row also needs a second, fast sample after
+        // priming; it must not wait for the normal one/two-second interval.
+        prime || added & (D::CPU | D::NETWORK | D::PROCESSES) != 0
+    }
+}
+
+fn run_worker(shared: Arc<(Mutex<Shared>, Condvar)>) {
+    let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
+    {
+        let mut sampler = Sampler::new();
+        let mut due = Instant::now();
+        let mut previous = MonitorRequest::default();
+        loop {
+            let (lock, wake) = &*shared;
+            let Ok(mut s) = lock.lock() else {
                 break;
             };
-            let Ok(desc) = adapter.GetDesc1() else {
-                continue;
-            };
-            if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
+            if s.stopped {
+                break;
+            }
+            if s.request.demand.empty() {
+                if !previous.demand.empty() {
+                    drop(s);
+                    sampler.rest();
+                    previous = Default::default();
+                    continue;
+                }
+                s = match wake.wait(s) {
+                    Ok(s) => s,
+                    Err(_) => break,
+                };
+                if s.stopped {
+                    break;
+                }
+                drop(s);
                 continue;
             }
-            let Ok(adapter3) = adapter.cast::<IDXGIAdapter3>() else {
+            let request = s.request;
+            let new_demand = request.demand != previous.demand;
+            if !new_demand && Instant::now() < due {
+                let wait = due.saturating_duration_since(Instant::now());
+                drop(wake.wait_timeout(s, wait));
                 continue;
-            };
-            let end = desc
-                .Description
-                .iter()
-                .position(|&c| c == 0)
-                .unwrap_or(desc.Description.len());
-            let name = String::from_utf16_lossy(&desc.Description[..end]).trim().to_string();
-            let short_name = shorten_gpu_name(&name, out.len());
-            out.push(GpuTracked {
-                adapter: adapter3,
-                luid_low: desc.AdapterLuid.LowPart,
-                luid_high: desc.AdapterLuid.HighPart,
-                name,
-                short_name,
-                history: vec![0.0; HISTORY_LEN],
+            }
+            drop(s);
+            let started = Instant::now();
+            let prime = sampler.read_with_publish(request,|snapshot| {
+                if let Ok(mut s)=lock.lock(){s.snapshot=snapshot.clone();}
             });
+            if let Ok(mut s) = lock.lock() {
+                s.snapshot = sampler.snapshot.clone();
+                if s.stopped {
+                    break;
+                }
+            }
+            previous = request;
+            due = started
+                + Duration::from_millis(if prime {
+                    300
+                } else {
+                    request.interval_ms.clamp(1000, 2000)
+                });
         }
     }
-    out
-}
-
-fn shorten_gpu_name(name: &str, idx: usize) -> String {
-    let up = name.to_ascii_uppercase();
-    if up.contains("RTX") || up.contains("GTX") || up.contains("NVIDIA") {
-        name.replace("NVIDIA GeForce ", "")
-            .replace("NVIDIA ", "")
-            .chars()
-            .take(14)
-            .collect()
-    } else if up.contains("RADEON") || up.contains("AMD") {
-        name.replace("AMD Radeon(TM) ", "AMD ")
-            .replace("AMD Radeon ", "AMD ")
-            .chars()
-            .take(14)
-            .collect()
-    } else if up.contains("INTEL") {
-        "Intel GPU".to_string()
-    } else {
-        format!("GPU {idx}")
+    if initialized {
+        unsafe {
+            RoUninitialize();
+        }
     }
 }
-
-fn sample_memory() -> (f32, f32, f32) {
+fn sample_memory(s: &mut MonitorSnapshot) {
     unsafe {
-        let mut ms = MEMORYSTATUSEX {
+        let mut status = MEMORYSTATUSEX {
             dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
             ..Default::default()
         };
-        if GlobalMemoryStatusEx(&mut ms).is_ok() {
-            let total = ms.ullTotalPhys as f32 / (1024.0 * 1024.0 * 1024.0);
-            let avail = ms.ullAvailPhys as f32 / (1024.0 * 1024.0 * 1024.0);
-            let used = (total - avail).max(0.0);
-            return (used, total, ms.dwMemoryLoad as f32);
+        if GlobalMemoryStatusEx(&mut status).is_err() || status.ullTotalPhys == 0 {
+            s.mem_state = ReadingState::Unavailable("Windows 内存读数暂不可用".into());
+            return;
+        }
+        let gb = 1_073_741_824.0;
+        s.mem_total_gb = (status.ullTotalPhys as f64 / gb) as f32;
+        s.mem_used_gb =
+            (status.ullTotalPhys.saturating_sub(status.ullAvailPhys) as f64 / gb) as f32;
+        // BrimDeck MemorySample uses the exact used/total fraction. Windows'
+        // dwMemoryLoad is truncated to an integer and could disagree with the GBs.
+        s.mem_percent = s.mem_used_gb / s.mem_total_gb * 100.0;
+        s.mem_state = ReadingState::Ready;
+        s.mem_commit_used_gb = Some(
+            (status
+                .ullTotalPageFile
+                .saturating_sub(status.ullAvailPageFile) as f64
+                / gb) as f32,
+        );
+        s.mem_commit_limit_gb = Some((status.ullTotalPageFile as f64 / gb) as f32);
+        let mut perf = PERFORMANCE_INFORMATION {
+            cb: std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32,
+            ..Default::default()
+        };
+        s.mem_cached_gb = K32GetPerformanceInfo(&mut perf, std::mem::size_of_val(&perf) as u32)
+            .as_bool()
+            .then(|| (perf.SystemCache as f64 * perf.PageSize as f64 / gb) as f32);
+        s.mem_history.push(s.mem_percent / 100.0);
+        if s.mem_history.len() > 60 {
+            s.mem_history.remove(0);
         }
     }
-    (0.0, 0.0, 0.0)
 }
 
-fn sample_disks() -> Vec<DiskVolume> {
-    let mut out = Vec::new();
-    unsafe {
-        let mask = GetLogicalDrives();
-        for bit in 0..26u32 {
-            if (mask & (1 << bit)) == 0 {
-                continue;
+#[cfg(test)]
+mod tests {
+    #[test] fn stopped_worker_invalidates_existing_readings_once_without_restoring_them(){
+        use super::*;
+        let mut monitor=HardwareMonitor{shared:Arc::new((Mutex::new(Shared::default()),Condvar::new())),snapshot:MonitorSnapshot{
+            revision:10,cpu_state:ReadingState::Ready,mem_state:ReadingState::Ready,process_state:ReadingState::Ready,..Default::default()},worker:None,failed_worker_reported:false};
+        let failed=monitor.poll().unwrap();assert!(!failed.cpu_state.ready());assert!(!failed.mem_state.ready());assert!(!failed.process_state.ready());
+        assert!(monitor.poll().is_none());assert!(!monitor.snapshot().cpu_state.ready());
+    }
+    use super::*;
+    #[test]
+    fn network_only_startup_is_primed_without_a_pdh_query() {
+        let mut sampler = Sampler::new();
+        assert!(sampler.read(MonitorRequest { demand: D(D::NETWORK), ..Default::default() }));
+    }
+    #[test]
+    fn adding_expanded_page_readings_never_blanks_warm_cpu_or_network() {
+        let mut monitor = HardwareMonitor::new();
+        let compact = MonitorRequest { demand: D(D::CPU | D::NETWORK), ..Default::default() };
+        monitor.request(compact);
+        let deadline = Instant::now() + Duration::from_secs(12);
+        let before = loop {
+            if let Some(s) = monitor.poll() {
+                if s.cpu_state.ready() && s.net_state.ready() { break s; }
             }
-            let letter = (b'A' + bit as u8) as char;
-            let root = format!("{letter}:\\");
-            let mut wide: Vec<u16> = root.encode_utf16().collect();
-            wide.push(0);
-            if GetDriveTypeW(PCWSTR(wide.as_ptr())) != 3 {
-                continue;
+            assert!(Instant::now() < deadline, "CPU/network baseline never warmed");
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        monitor.request(MonitorRequest { demand: D(compact.demand.0 | D::GPU | D::POWER | D::PROCESSES), ..compact });
+        let deadline = Instant::now() + Duration::from_secs(12);
+        let mut seen = 0;
+        while seen < 2 {
+            if let Some(s) = monitor.poll() {
+                if s.revision > before.revision {
+                    assert!(s.cpu_state.ready(), "CPU was re-primed by another provider");
+                    assert!(s.net_state.ready(), "A short network interval erased a good reading");
+                    assert!(s.cpu_track.points.len() >= before.cpu_track.points.len());
+                    assert!(s.net_down_track.points.len() >= before.net_down_track.points.len());
+                    seen += 1;
+                }
             }
-            let mut free_avail = 0u64;
-            let mut total = 0u64;
-            let mut free_total = 0u64;
-            if GetDiskFreeSpaceExW(
-                PCWSTR(wide.as_ptr()),
-                Some(&mut free_avail),
-                Some(&mut total),
-                Some(&mut free_total),
-            )
-            .is_ok()
-                && total > 0
-            {
-                let total_gb = total as f32 / (1024.0 * 1024.0 * 1024.0);
-                let used_gb =
-                    (total.saturating_sub(free_total)) as f32 / (1024.0 * 1024.0 * 1024.0);
-                out.push(DiskVolume {
-                    mount: format!("{letter}:"),
-                    used_gb,
-                    total_gb,
-                });
+            assert!(Instant::now() < deadline, "Expanded readings were not published");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let expanded_revision = monitor.snapshot().revision;
+        monitor.request(compact);
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            if let Some(s) = monitor.poll() {
+                if s.revision > expanded_revision {
+                    assert!(s.cpu_state.ready() && s.net_state.ready(), "Collapsing cleared a warm base reading");
+                    break;
+                }
             }
+            assert!(Instant::now() < deadline, "Collapsed readings were not published");
+            std::thread::sleep(Duration::from_millis(25));
         }
     }
-    out
-}
-
-fn ft_to_u64(ft: FILETIME) -> u64 {
-    ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
-}
-
-fn push_ring(v: &mut Vec<f32>, val: f32) {
-    if v.len() >= HISTORY_LEN {
-        v.remove(0);
+    #[test]
+    fn real_readings_are_delivered_without_blocking_the_caller() {
+        let t = Instant::now();
+        let mut m = HardwareMonitor::new();
+        m.request(MonitorRequest {
+            demand: D(D::CPU | D::MEMORY),
+            ..Default::default()
+        });
+        assert!(t.elapsed() < Duration::from_secs(1));
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while Instant::now() < deadline {
+            if let Some(s) = m.poll() {
+                if s.cpu_state.ready() && s.mem_state.ready() {
+                    assert!(s.mem_total_gb > 0.0);
+                    assert!((0.0..=100.0).contains(&s.cpu_percent));
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!(
+            "Windows CPU/memory readings did not arrive: {:?}",
+            m.snapshot()
+        );
     }
-    v.push(val);
+    #[test]
+    fn brief_page_switch_keeps_actual_worker_history_continuous() {
+        let mut monitor = HardwareMonitor::new();
+        let mut linger = glint_core::monitor_linger::MonitorLinger::default();
+        let page = MonitorRequest { demand: D(D::CPU | D::MEMORY | D::NETWORK), ..Default::default() };
+        monitor.request(linger.request(0, Some(page), page, 2));
+        fn await_history(m: &mut HardwareMonitor, after: u64) -> MonitorSnapshot {
+            let deadline = Instant::now() + Duration::from_secs(12);
+            while Instant::now() < deadline {
+                if let Some(s) = m.poll() {
+                    if s.revision > after && s.cpu_state.ready() && s.cpu_track.points.len() >= 2 { return s; }
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            panic!("CPU history did not become ready");
+        }
+        let before = await_history(&mut monitor, 0);
+        let first_at = before.cpu_track.points[0].at;
+        // This is the native host's off-page request, not an empty demand/rest.
+        monitor.request(linger.request(200, None, page, 2));
+        let off_page = await_history(&mut monitor, before.revision);
+        monitor.request(linger.request(800, Some(page), page, 2));
+        let returned = await_history(&mut monitor, off_page.revision);
+        assert!(returned.cpu_track.points.iter().any(|p| p.at == first_at));
+        assert!(returned.cpu_track.points.len() > before.cpu_track.points.len());
+        assert!(returned.net_down_track.points.len() >= before.net_down_track.points.len());
+    }
+    #[test]
+    fn empty_demand_pauses_sampling_and_resume_keeps_warm_cpu_readings() {
+        let mut m = HardwareMonitor::new();
+        let request = MonitorRequest {
+            demand: D(D::CPU | D::MEMORY),
+            ..Default::default()
+        };
+        m.request(request);
+        fn await_ready(m: &mut HardwareMonitor, after: u64) -> MonitorSnapshot {
+            let deadline = Instant::now() + Duration::from_secs(12);
+            while Instant::now() < deadline {
+                if let Some(s) = m.poll() {
+                    if s.revision > after && s.cpu_state.ready() && s.mem_state.ready() {
+                        return s;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            panic!("CPU reading did not resume");
+        }
+        let first = await_ready(&mut m, 0);
+        assert!(!first.cpu_track.points.is_empty());
+        m.request(MonitorRequest::default());
+        std::thread::sleep(Duration::from_millis(350));
+        m.poll();
+        let paused = m.snapshot().revision;
+        std::thread::sleep(Duration::from_millis(350));
+        m.poll();
+        assert_eq!(m.snapshot().revision, paused);
+        m.request(request);
+        let resumed = await_ready(&mut m, paused);
+        assert!(resumed.revision > first.revision);
+        assert!(resumed.cpu_state.ready());
+        assert!(resumed.cpu_track.points.len() >= first.cpu_track.points.len());
+        assert!(resumed.cpu_track.points.iter().any(|p|p.at==first.cpu_track.points[0].at));
+    }
+    #[test]
+    fn cpu_base_snapshot_is_published_before_expensive_expanded_reads() {
+        let mut sampler=Sampler::new();let request=MonitorRequest{demand:D(D::CPU|D::MEMORY|D::GPU|D::DISKS),..Default::default()};
+        let mut observed=false;
+        sampler.read_with_publish(request,|snapshot|{observed=true;assert!(snapshot.mem_state.ready());assert!(!snapshot.disks.iter().any(|d|d.total_gb>0.0));});
+        assert!(observed);
+    }
+    #[test]
+    fn first_cpu_reading_uses_the_primed_kernel_baseline() {
+        let start=Instant::now();let mut monitor=HardwareMonitor::new();
+        monitor.request(MonitorRequest{demand:D(D::CPU|D::MEMORY),..Default::default()});
+        while start.elapsed()<Duration::from_secs(3){
+            if let Some(s)=monitor.poll(){if s.cpu_state.ready(){assert!(!s.cpu_cores.is_empty());println!("First CPU Ready: {} ms",start.elapsed().as_millis());return;}}
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("Primed CPU reading still waits more than three seconds");
+    }
 }

@@ -1,0 +1,30 @@
+{
+  "formatVersion": 1,
+  "id": "glass",
+  "name": "玻璃材质",
+  "nameEn": "Glass",
+  "description": "深邃黑曜石烟熏液态玻璃、晶透底缘与柔和液态回弹。保留原有模块的尺寸、布局和控件。",
+  "descriptionEn": "Deep obsidian smoked liquid glass with a crystal contour and gentle liquid springs. Existing module sizes, layouts and controls are preserved.",
+  "author": "BrimDeck",
+  "license": "Apache-2.0",
+  "base": "dark",
+  "colors": {
+    "surface": "#030508",
+    "popup": "#E6080C12",
+    "fill": "#11FFFFFF",
+    "hover": "#1BFFFFFF",
+    "pressed": "#28FFFFFF",
+    "fillSelected": "#24FFFFFF",
+    "switchFill": "#10FFFFFF",
+    "outline": "#17FFFFFF",
+    "rim": "#26FFFFFF",
+    "popupBorder": "#28FFFFFF"
+  },
+  "effects": {
+    "material": "glass",
+    "rimWidth": 0.75,
+    "shadowBlur": 20,
+    "shadowDepth": 5,
+    "shadowOpacity": 0.30
+  }
+}

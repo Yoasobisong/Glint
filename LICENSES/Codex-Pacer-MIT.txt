@@ -1,0 +1,41 @@
+Codex Pacer — local Agent lifecycle, expanded task presentation and animation adaptations
+Source: https://github.com/RyanZhangNTU/codex-pacer
+Revision: 0d9ecfafb9e4f2fe6fcbf3ace9babf8d334f0d26
+Upstream: native/Sources/PacerCore/Activity.swift, CodexLogAttention.swift,
+          LocalActivityReader.swift, ClaudeActivityReader.swift, ClaudeActivityRecord.swift,
+          TaskPagination.swift, TaskRowInteraction.swift, ActivityTaskPresentation.swift;
+          windows/Desktop/TaskStatusIcon.cs, TaskProgressRing.cs, TaskGlyphArt.cs,
+          EstimatePaint.cs, AnimationLease.cs.
+Layout and interaction reference: windows/Desktop/TaskRow.xaml, TaskRow.xaml.cs,
+          native/Sources/PacerIsland/TaskPagerView.swift, TaskRowView.swift,
+          TaskStatusIconView.swift and StatusSymbols.swift.
+Adapted in BrimDeck.Core/Agents.cs, BrimDeck.Core/AgentLogReader.cs,
+          BrimDeck.Core/AgentTaskPresentation.cs, BrimDeck/AgentWorkbenchView.cs,
+          BrimDeck/AgentTaskRow.cs, BrimDeck/AgentResources.xaml,
+          BrimDeck/AgentStatusIcon.cs, BrimDeck/AgentProgressRing.cs,
+          BrimDeck/AgentTaskGlyphArt.cs, BrimDeck/AgentRingPaint.cs and
+          BrimDeck/AgentAnimationLease.cs. BrimDeck adaptations preserve the
+          task drawing and timings, integrate the existing panel theme and
+          read-only evidence, and release animation clocks on hidden/reused rows.
+
+MIT License
+
+Copyright (c) 2026 Codex Pacer contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

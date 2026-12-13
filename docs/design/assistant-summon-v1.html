@@ -1,0 +1,778 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BrimDeck 小助手 · 屏幕唤起 v1</title>
+<style>
+  /* 只用 WPF 能直接画的东西：纯色、圆角矩形、1px 线、线性渐变 + 透明度蒙版、透明度/位移/缩放动画。
+     没有 backdrop-filter、模糊、混合模式。选区外的压暗在 WPF 里是一条带洞的 Path（这里用外扩描边代替）。 */
+  :root {
+    --card:#141416; --card2:#1c1c1f; --card3:#26262b; --edge:#2e2e34; --track:#2b2b30;
+    --ink1:#ffffff; --ink2:#b9b9c0; --ink3:#7f7f88;
+    --a:#5B9BFF; --b:#B294FF; --c:#45D1BD; --warn:#F0B54A; --ok:#4FD08A; --bad:#FF6B5E;
+  }
+  * { box-sizing:border-box; }
+  html,body { margin:0; background:#101114; color:#e8e8ec; font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif; -webkit-font-smoothing:antialiased; }
+  .doc { max-width:1240px; margin:0 auto; padding:28px 20px 80px; }
+  h1 { font-size:22px; margin:0 0 6px; font-weight:600; }
+  h2 { font-size:16px; margin:36px 0 12px; font-weight:600; }
+  p.lead { margin:0 0 18px; color:#a4a4ad; font-size:13.5px; line-height:1.7; max-width:920px; }
+  kbd { font:inherit; font-size:12px; background:#24252b; border:1px solid #393a42; border-radius:5px; padding:1px 6px; color:#e8e8ec; }
+
+  .controls { display:flex; flex-wrap:wrap; gap:8px 18px; align-items:center; margin-bottom:10px; font-size:12.5px; color:#a4a4ad; }
+  .seg { display:inline-flex; background:#1b1c20; border-radius:8px; padding:2px; }
+  .seg button, .chipbtn { all:unset; cursor:pointer; padding:5px 10px; border-radius:6px; font-size:12.5px; color:#b9b9c0; }
+  .seg button.on { background:#33353c; color:#fff; }
+  .chipbtn { background:#1b1c20; border:1px solid #2a2b31; }
+  .chipbtn:hover { border-color:#45618f; color:#fff; }
+  .chipbtn.on { background:#2d3a55; border-color:#45618f; color:#fff; }
+  .chipbtn.pri { background:#2d3a55; border-color:#45618f; color:#fff; }
+  button:focus-visible { outline:2px solid #8ab4ff; outline-offset:1px; }
+
+  .scroller { overflow-x:auto; border-radius:14px; }
+  .stage { position:relative; width:1180px; height:664px; margin:0 auto; overflow:hidden; border-radius:14px; background:linear-gradient(125deg,#32405c 0%,#514a78 48%,#8a6a6a 100%); user-select:none; }
+
+  /* —— 假桌面 —— */
+  .win { position:absolute; border-radius:10px; overflow:hidden; border:1px solid rgba(0,0,0,.35); }
+  .w-bar { height:30px; display:flex; align-items:center; gap:8px; padding:0 12px; font-size:11.5px; }
+  .w-bar i { width:9px; height:9px; border-radius:50%; background:#c9c9cf; margin-left:auto; } .w-bar i + i { margin-left:0; }
+  .browser { left:40px; top:70px; width:640px; height:540px; background:#fbfbfc; color:#1b1b1f; }
+  .browser .w-bar { background:#e9e9ee; color:#55555e; }
+  .browser .url { flex:1; height:20px; border-radius:10px; background:#fff; padding:0 10px; line-height:20px; font-size:11px; color:#777; }
+  .paper { padding:22px 34px; font-family:Georgia,"Times New Roman",serif; }
+  .paper h3 { margin:0 0 4px; font-size:21px; line-height:1.25; }
+  .paper .au { font-size:12px; color:#666; margin-bottom:14px; font-family:"Segoe UI",sans-serif; }
+  .paper h4 { margin:0 0 6px; font-size:12px; letter-spacing:.08em; font-family:"Segoe UI",sans-serif; color:#444; }
+  .paper p { margin:0 0 11px; font-size:14px; line-height:1.62; }
+  #sel.on { background:#b9d2ff; }
+  .fig { display:flex; align-items:flex-end; gap:22px; height:118px; padding:10px 20px 0; border-bottom:1px solid #999; margin:6px 30px 6px; }
+  .fig span { flex:1; display:flex; align-items:flex-end; gap:4px; height:100%; }
+  .fig b { flex:1; background:#7b8fb8; border-radius:2px 2px 0 0; } .fig b + b { background:#c7a56b; }
+  .paper .capn { font-size:12px; color:#555; text-align:center; font-family:"Segoe UI",sans-serif; }
+  .editor { left:710px; top:112px; width:430px; height:400px; background:#1e1f24; color:#c9ccd6; }
+  .editor .w-bar { background:#2a2b31; color:#9a9ca6; } .editor .w-bar i { background:#55565e; }
+  .editor pre { margin:0; padding:14px 16px; font:12px/1.7 "Cascadia Code",Consolas,monospace; white-space:pre; }
+  .editor .k { color:#8fb3ff; } .editor .s { color:#9fd6a6; } .editor .m { color:#6e707a; }
+  .taskbar { position:absolute; left:0; right:0; bottom:0; height:38px; background:rgba(20,20,26,.82); display:flex; align-items:center; justify-content:center; gap:10px; }
+  .taskbar i { width:20px; height:20px; border-radius:5px; background:#5a6078; } .taskbar i:nth-child(2){background:#7d6aa8} .taskbar i:nth-child(3){background:#4f8a86} .taskbar i:nth-child(4){background:#a0785a}
+
+  /* —— 灵动岛（收起是一枚悬浮的深色药丸；小助手不占它的位置）—— */
+  .island { position:absolute; left:50%; top:8px; transform:translateX(-50%); z-index:30; }
+  .pill { all:unset; box-sizing:border-box; cursor:pointer; position:relative; display:flex; align-items:center; justify-content:center; gap:8px; width:190px; height:30px; border-radius:15px; background:#000; color:#fff; font-size:12px; overflow:hidden; transition:width .28s cubic-bezier(.2,.9,.3,1.2), opacity .2s, transform .25s; }
+  .pill .eq { display:flex; gap:2px; align-items:flex-end; height:11px; } .pill .eq i { width:2.5px; background:var(--c); border-radius:1px; animation:eq 1s ease-in-out infinite alternate; }
+  .pill .eq i:nth-child(1){height:5px} .pill .eq i:nth-child(2){height:11px;animation-delay:.2s} .pill .eq i:nth-child(3){height:7px;animation-delay:.4s}
+  @keyframes eq { to { height:3px; } }
+  .pill .idle, .pill .live { display:flex; align-items:center; gap:8px; transition:opacity .2s; }
+  .pill .live { position:absolute; opacity:0; }
+  .pill .charge { position:absolute; left:0; top:0; bottom:0; width:0; background:linear-gradient(90deg,var(--a),var(--b)); opacity:.5; }
+  .pill.charging .charge { width:100%; transition:width .34s linear; }
+  .orb { width:12px; height:12px; border-radius:50%; background:linear-gradient(135deg,var(--a),var(--b) 55%,var(--c)); flex:none; }
+  .summoned .pill { width:132px; } .summoned .pill .idle { opacity:0; } .summoned .pill .live { opacity:1; }
+  .busy .orb.pulse { animation:pulse .8s ease-in-out infinite alternate; } @keyframes pulse { to { transform:scale(.6); opacity:.6; } }
+  .paged .pill { opacity:0; transform:scale(.9); pointer-events:none; }
+
+  /* 派出去的任务：一个 → 岛旁一枚圆；多个 → 跑道形。外圈是进度 */
+  .orbs { all:unset; cursor:pointer; position:absolute; left:calc(100% + 6px); top:0; height:30px; border-radius:15px; background:#000; display:flex; align-items:center; gap:2px; padding:0 2px; transform:scale(0); transform-origin:left center; transition:transform .3s cubic-bezier(.2,.9,.3,1.3), opacity .2s; }
+  .orbs.has { transform:scale(1); } .paged .orbs { opacity:0; pointer-events:none; }
+  .tk { position:relative; width:26px; height:26px; display:grid; place-items:center; font-size:10px; font-weight:700; color:#fff; flex:none; }
+  .tk svg { position:absolute; inset:0; transform:rotate(-90deg); } .tk circle { fill:none; stroke-width:2.5; } .tk .tr { stroke:var(--track); } .tk .pr { stroke:var(--a); stroke-linecap:round; transition:stroke-dashoffset .5s, stroke .2s; }
+  .tk.ask .pr { stroke:var(--warn); } .tk.done .pr { stroke:var(--ok); }
+  .tk.ask::after { content:''; position:absolute; right:1px; top:1px; width:7px; height:7px; border-radius:50%; background:var(--warn); border:1.5px solid #000; }
+  .orbs .more { font-size:10.5px; color:var(--ink2); padding:0 7px 0 3px; }
+
+  /* —— 屏幕层 —— */
+  .ov { position:absolute; inset:0; z-index:20; pointer-events:none; }
+  .summoned .ov { pointer-events:auto; cursor:crosshair; }
+  .shade { position:absolute; inset:0; background:#000; opacity:0; transition:opacity .3s; }
+  .summoned .shade { opacity:.16; } .summoned.region .shade { opacity:0; }
+  .g { position:absolute; opacity:0; pointer-events:none; }
+  .g.t, .g.b { left:0; right:0; height:64px; background:linear-gradient(90deg,var(--a),var(--b),var(--c),var(--a)); }
+  .g.l, .g.r { top:0; bottom:0; width:64px; background:linear-gradient(180deg,var(--a),var(--c),var(--b)); }
+  .g.t { top:0; -webkit-mask-image:linear-gradient(to bottom,#000,transparent); mask-image:linear-gradient(to bottom,#000,transparent); }
+  .g.b { bottom:0; -webkit-mask-image:linear-gradient(to top,#000,transparent); mask-image:linear-gradient(to top,#000,transparent); }
+  .g.l { left:0; -webkit-mask-image:linear-gradient(to right,#000,transparent); mask-image:linear-gradient(to right,#000,transparent); }
+  .g.r { right:0; -webkit-mask-image:linear-gradient(to left,#000,transparent); mask-image:linear-gradient(to left,#000,transparent); }
+  .summoned .g { animation:gin .6s ease-out forwards, breath 3s .6s ease-in-out infinite alternate; }
+  .summoned.busy .g { animation:gin .6s ease-out forwards, breath .9s .6s ease-in-out infinite alternate; }
+  @keyframes gin { 0%{opacity:0} 30%{opacity:.95} 100%{opacity:.5} } @keyframes breath { from{opacity:.5} to{opacity:.22} }
+  .glow-top .g.b, .glow-top .g.l, .glow-top .g.r, .glow-none .g { display:none; }
+
+  .frame { position:absolute; display:none; border:1.5px solid #fff; border-radius:6px; box-shadow:0 0 0 2000px rgba(0,0,0,.36); pointer-events:none; transition:left .45s, top .45s, width .45s, height .45s; }
+  .frame.drag { transition:none; }
+  .frame .sz { position:absolute; left:0; top:-22px; font-size:11px; background:var(--card); color:var(--ink2); padding:1px 7px; border-radius:5px; white-space:nowrap; }
+  .trans { position:absolute; display:none; border-radius:5px; padding:8px 12px; font-size:13.5px; line-height:1.65; overflow:hidden; pointer-events:none; transition:opacity .2s; }
+  .trans.light { background:#fbfbfc; color:#1b1b1f; } .trans.dark { background:#1e1f24; color:#dfe1ea; }
+
+  .plate { position:absolute; background:var(--card); border:1px solid var(--edge); color:var(--ink1); cursor:default; }
+  .selbar { display:none; border-radius:12px; padding:4px; gap:2px; white-space:nowrap; }
+  .selbar.show { display:flex; animation:pop .18s ease-out; }
+  @keyframes pop { from { opacity:0; transform:translateY(-6px) scale(.97); } }
+  .act { all:unset; cursor:pointer; padding:5px 11px; border-radius:8px; font-size:12.5px; color:var(--ink2); white-space:nowrap; }
+  .act:hover { background:var(--card3); color:var(--ink1); } .act.on { background:var(--card3); color:var(--ink1); }
+  .act.x { padding:5px 8px; color:var(--ink3); }
+
+  /* 指令条：从岛下面落下来，一个框，不分模式 */
+  .bar { left:50%; top:48px; width:540px; margin-left:-270px; border-radius:18px; padding:8px; opacity:0; transform:translateY(-14px) scale(.96); transform-origin:top center; transition:opacity .22s, transform .3s cubic-bezier(.2,.9,.3,1.15); pointer-events:none; }
+  .summoned .bar { opacity:1; transform:none; pointer-events:auto; }
+  .b-row { display:flex; align-items:center; gap:8px; height:36px; padding:0 4px 0 8px; }
+  .b-row .orb { width:16px; height:16px; }
+  .ctx { display:none; align-items:center; gap:5px; height:24px; padding:0 4px 0 9px; border-radius:12px; background:var(--card3); font-size:11.5px; color:var(--ink2); white-space:nowrap; flex:none; }
+  .ctx.show { display:flex; } .ctx button { all:unset; cursor:pointer; width:16px; height:16px; border-radius:50%; display:grid; place-items:center; color:var(--ink3); } .ctx button:hover { background:var(--card); color:#fff; }
+  .bar input { all:unset; flex:1; min-width:0; font-size:14px; color:var(--ink1); cursor:text; } .bar input::placeholder { color:var(--ink3); }
+  .model { font-size:11px; color:var(--ink3); white-space:nowrap; }
+  .send { all:unset; cursor:pointer; width:28px; height:28px; border-radius:50%; background:var(--card3); display:grid; place-items:center; color:var(--ink2); font-size:14px; flex:none; }
+  .send.go { background:var(--a); color:#06122a; }
+  .b-chips { display:flex; align-items:center; gap:2px; padding:4px 2px 0; border-top:1px solid var(--edge); margin-top:6px; }
+  .b-chips .hint { font-size:11.5px; color:var(--ink3); padding:0 8px; margin-right:auto; }
+  .act.agent.suggest { color:var(--ink1); background:#243352; }
+  .act i { font-style:normal; color:var(--ink3); font-size:11px; margin-left:4px; }
+  .agentrow { display:none; flex-wrap:wrap; align-items:center; gap:6px 10px; padding:8px 6px 2px; font-size:11.5px; color:var(--ink3); }
+  .agentrow.show { display:flex; }
+  .pick { display:inline-flex; background:var(--track); border-radius:8px; padding:2px; }
+  .pick button { all:unset; cursor:pointer; padding:3px 9px; border-radius:6px; color:var(--ink2); font-size:11.5px; white-space:nowrap; } .pick button.on { background:var(--card); color:var(--ink1); }
+  .dispatch { all:unset; cursor:pointer; margin-left:auto; padding:5px 13px; border-radius:8px; background:var(--a); color:#06122a; font-size:12px; font-weight:600; }
+
+  /* 回答卡：出现在选区旁；默认不保存 */
+  .card { display:none; width:350px; border-radius:16px; flex-direction:column; max-height:330px; }
+  .card.show { display:flex; animation:pop .2s ease-out; }
+  .c-head { display:flex; align-items:center; gap:8px; padding:10px 8px 6px 14px; font-size:11.5px; color:var(--ink3); white-space:nowrap; flex:none; }
+  .c-head b { color:var(--ink1); font-size:12.5px; font-weight:600; } .c-head span { overflow:hidden; text-overflow:ellipsis; flex:1; min-width:0; }
+  .c-body { padding:0 14px 6px; overflow:hidden; display:flex; flex-direction:column; justify-content:flex-end; gap:8px; min-height:40px; flex:1; }
+  .turn-q { align-self:flex-end; max-width:86%; background:var(--card3); border-radius:12px 12px 3px 12px; padding:5px 10px; font-size:12.5px; color:var(--ink1); flex:none; }
+  .turn-a { font-size:13px; line-height:1.68; color:#e3e3e8; white-space:pre-wrap; flex:none; }
+  .turn-a.wait::after { content:'▍'; color:var(--a); animation:pulse .5s infinite alternate; }
+  .c-foot { display:flex; align-items:center; gap:2px; padding:4px 6px 6px; border-top:1px solid var(--edge); flex:none; }
+  .c-foot .note { margin-left:auto; font-size:11px; color:var(--ink3); padding-right:8px; white-space:nowrap; }
+  .tbar { display:none; border-radius:12px; padding:4px; gap:2px; } .tbar.show { display:flex; animation:pop .18s ease-out; }
+
+  /* 拖动、收起、钉住、透视 */
+  .grip { color:var(--ink3); font-size:12px; cursor:grab; flex:none; letter-spacing:-2px; padding-right:2px; }
+  .c-head, .bar .b-row { cursor:grab; } .dragging, .dragging * { cursor:grabbing !important; }
+  .bar { transition:opacity .22s, transform .3s cubic-bezier(.2,.9,.3,1.15), top .3s; }
+  .mini .c-body, .mini .c-foot, .mini .n-body { display:none; }
+  .card.mini { width:230px; }
+  .c-head .grip { flex:none; overflow:visible; }
+  .dragging .bar, .dragging .card { transition:none !important; }
+  .pinned { z-index:22; width:300px; border-radius:14px; animation:pop .2s ease-out; }
+  .pinned.mini { width:190px; }
+  .n-body { padding:0 14px 12px; font-size:12.5px; line-height:1.65; color:#e3e3e8; white-space:pre-wrap; max-height:210px; overflow:hidden; }
+  .peek .plate:not(.bar), .summoned.peek .bar, .peek .trans { opacity:.07 !important; transition:opacity .12s; }
+  .peek .frame { box-shadow:none; }
+
+  .fly { position:absolute; z-index:40; border-radius:18px; background:var(--card); border:1px solid var(--edge); pointer-events:none; display:none; transition:left .45s cubic-bezier(.5,0,.3,1), top .45s cubic-bezier(.5,0,.3,1), width .45s, height .45s, border-radius .45s, opacity .45s; }
+
+  /* —— 岛内小助手页：只看，不在这里对话 —— */
+  .ipage { position:absolute; left:50%; top:8px; width:600px; margin-left:-300px; height:318px; border-radius:24px; background:#000; z-index:29; color:var(--ink1); padding:12px 16px 14px; display:flex; flex-direction:column; opacity:0; transform:scale(.5,.2); transform-origin:top center; transition:opacity .2s, transform .32s cubic-bezier(.2,.9,.3,1.1); pointer-events:none; }
+  .paged .ipage { opacity:1; transform:none; pointer-events:auto; }
+  .ip-head { display:flex; align-items:center; gap:10px; height:30px; flex:none; }
+  .ip-head .orb { width:14px; height:14px; } .ip-head b { font-size:13px; font-weight:600; }
+  .tabs { display:flex; gap:2px; background:var(--card); border-radius:9px; padding:2px; margin-left:8px; }
+  .tabs button { all:unset; cursor:pointer; padding:3px 11px; border-radius:7px; font-size:12px; color:var(--ink2); } .tabs button.on { background:var(--card3); color:var(--ink1); }
+  .tabs em { font-style:normal; color:var(--ink3); margin-left:4px; font-size:11px; }
+  .ip-ask { all:unset; cursor:pointer; margin-left:auto; font-size:11.5px; color:var(--ink2); padding:4px 10px; border-radius:8px; background:var(--card); } .ip-ask:hover { background:var(--card3); color:#fff; }
+  .ip-list { flex:1; min-height:0; overflow:hidden; display:flex; flex-direction:column; gap:6px; margin-top:10px; }
+  .row { display:flex; align-items:center; gap:10px; background:var(--card); border-radius:12px; padding:8px 10px 8px 12px; flex:none; }
+  .row .tk { width:30px; height:30px; } .row .mid { flex:1; min-width:0; }
+  .row .tt { font-size:13px; color:var(--ink1); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .row .st { font-size:11.5px; color:var(--ink3); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:1px; }
+  .row .st.w { color:var(--warn); }
+  .row .rb { all:unset; cursor:pointer; padding:4px 10px; border-radius:8px; font-size:11.5px; color:var(--ink2); background:var(--card3); white-space:nowrap; } .row .rb:hover { color:#fff; }
+  .row .rb.yes { background:var(--a); color:#06122a; font-weight:600; }
+  .row .kind { width:30px; height:30px; border-radius:9px; background:var(--card3); display:grid; place-items:center; font-size:12px; color:var(--ink2); flex:none; }
+  .empty { margin:auto; text-align:center; font-size:12.5px; color:var(--ink3); line-height:1.8; }
+  .daysum { font-size:11.5px; color:var(--ink3); padding:0 4px 2px; flex:none; }
+
+  table { border-collapse:collapse; font-size:12.5px; width:100%; max-width:1000px; }
+  th, td { text-align:left; padding:7px 12px 7px 0; border-bottom:1px solid #26272c; vertical-align:top; line-height:1.6; }
+  th { color:#8d8d97; font-weight:500; } td code { font-size:12px; color:#bcd0ff; }
+  ul.notes { margin:0; padding-left:20px; font-size:13px; line-height:1.85; color:#c9c9d0; max-width:940px; } ul.notes b { color:#fff; font-weight:600; }
+</style>
+</head>
+<body>
+<div class="doc">
+  <h1>小助手 · 屏幕唤起 v1</h1>
+  <p class="lead">小助手不再是岛里的一个对话页。按快捷键，在<b>当前屏幕</b>上就地唤起：框一块翻译、对选中的内容提问、临时聊两句、把要花时间的事派给 Agent。
+  浮层只负责<b>发起</b>，几秒能完的事看完就关、默认不留记录；要跑几分钟的任务收进灵动岛旁的小圆，进度、确认和结果回岛里看。
+  下面是可以直接操作的原型：点场景按钮看演示，或者自己按 <kbd>Alt</kbd>+<kbd>Q</kbd>、在画面上拖框、打字。</p>
+
+  <div class="controls">
+    <span>演示</span>
+    <button class="chipbtn" data-scn="1">① 框选翻译</button>
+    <button class="chipbtn" data-scn="2">② 解析选中内容</button>
+    <button class="chipbtn" data-scn="3">③ 临时对话</button>
+    <button class="chipbtn" data-scn="4">④ 派给 Agent</button>
+    <button class="chipbtn" data-scn="5">⑤ 拖走 / 钉住</button>
+    <button class="chipbtn" id="resetBtn">复位</button>
+  </div>
+  <div class="controls">
+    <button class="chipbtn pri" id="summonBtn">唤起 / 收起（Alt+Q）</button>
+    <button class="chipbtn" id="selBtn">模拟：先选中一句文字</button>
+    <span>回答位置</span><span class="seg" data-opt="pos"><button class="on" data-v="near">选区旁</button><button data-v="top">岛下方</button></span>
+    <span>屏幕动效</span><span class="seg" data-opt="glow"><button class="on" data-v="full">四边光晕</button><button data-v="top">只亮顶部</button><button data-v="none">无</button></span>
+    <span>唤起</span><span class="seg" data-opt="hold"><button class="on" data-v="tap">单击</button><button data-v="hold">长按</button></span>
+  </div>
+
+  <div class="scroller">
+  <div class="stage glow-full" id="stage">
+    <div class="win browser" id="browser">
+      <div class="w-bar"><span class="url">arxiv.example/abs/2611.04218</span><i></i><i></i><i></i></div>
+      <div class="paper">
+        <h3>Sparse Routing for Long-Context Retrieval</h3>
+        <div class="au">L. Ortega, M. Tanaka, R. Whitfield · preprint</div>
+        <h4>ABSTRACT</h4>
+        <p id="p1">Retrieval over long documents is usually limited by how much context a model can read at once. We study a routing step that picks a small set of passages before any generation happens.</p>
+        <p id="p2"><span id="sel">Our method scores each passage with a lightweight encoder and keeps only the top few, which cuts the reading cost by 71% while losing less than one point of answer accuracy.</span> We also show that the routing step transfers across domains without retraining.</p>
+        <div class="fig"><span><b style="height:92%"></b><b style="height:30%"></b></span><span><b style="height:78%"></b><b style="height:26%"></b></span><span><b style="height:85%"></b><b style="height:22%"></b></span></div>
+        <div class="capn">Figure 2. Reading cost before and after routing on three benchmarks.</div>
+      </div>
+    </div>
+    <div class="win editor" id="editor">
+      <div class="w-bar">router.py — papers<i></i><i></i><i></i></div>
+<pre><span class="m"># keep only the passages worth reading</span>
+<span class="k">def</span> route(passages, query, k=<span class="s">4</span>):
+    scores = encoder.score(query, passages)
+    order = scores.argsort()[::-<span class="s">1</span>]
+    <span class="k">return</span> [passages[i] <span class="k">for</span> i <span class="k">in</span> order[:k]]
+
+<span class="m"># TODO: batch the encoder calls</span>
+<span class="k">def</span> answer(doc, query):
+    kept = route(split(doc), query)
+    <span class="k">return</span> model.generate(query, kept)
+</pre>
+    </div>
+    <div class="taskbar"><i></i><i></i><i></i><i></i></div>
+
+    <div class="ov" id="ov">
+      <div class="shade" id="shade"></div>
+      <div class="frame" id="frame"><span class="sz" id="sz"></span></div>
+      <div class="trans" id="trans"></div>
+      <div class="g t"></div><div class="g b"></div><div class="g l"></div><div class="g r"></div>
+
+      <div class="plate selbar" id="selbar">
+        <button class="act" data-do="translate">翻译</button>
+        <button class="act" data-do="explain">解释</button>
+        <button class="act" data-do="ocr">提取文字</button>
+        <button class="act" data-do="ask">提问…</button>
+        <button class="act x" data-do="clear" title="取消选区">✕</button>
+      </div>
+      <div class="plate tbar" id="tbar">
+        <button class="act on" data-tb="show">译文</button>
+        <button class="act" data-tb="orig">看原画面</button>
+        <button class="act" data-tb="copy">复制</button>
+        <button class="act" data-tb="re">重选</button>
+        <button class="act x" data-tb="close" title="关闭">✕</button>
+      </div>
+
+      <div class="plate card" id="card">
+        <div class="c-head" id="cHead" title="按住拖动；双击回到默认位置"><span class="grip">⠿</span><b id="cKind">回答</b><span id="cSrc"></span><button class="act x" id="cPin" title="钉在屏幕上：收起小助手后它还在">钉住</button><button class="act x" id="cMini" title="收成一行">–</button><button class="act x" id="cClose" title="关闭（Esc）">✕</button></div>
+        <div class="c-body" id="cBody"></div>
+        <div class="c-foot">
+          <button class="act" id="cCopy">复制</button>
+          <button class="act" id="cSave">保存</button>
+          <button class="act" id="cRep" title="用这段结果替换掉你选中的原文">替换原文</button>
+          <button class="act" id="cAgent">交给 Agent</button>
+          <span class="note">不保存</span>
+        </div>
+      </div>
+
+      <div class="plate bar" id="bar">
+        <div class="b-row">
+          <span class="grip" title="按住拖动；双击回到岛下面">⠿</span><span class="orb pulse"></span>
+          <span class="ctx" id="ctx"><span id="ctxText"></span><button id="ctxX" title="去掉">✕</button></span>
+          <input id="inp" placeholder="问点什么，或在屏幕上拖一个框…" autocomplete="off" spellcheck="false">
+          <span class="model">deepseek-flash</span>
+          <button class="send" id="send" title="发送（Enter）">↑</button>
+        </div>
+        <div class="b-chips" id="chips">
+          <span class="hint" id="hint">拖框选屏幕上任何地方 · Esc 收起</span>
+          <button class="act selonly" data-q="translate">翻译</button>
+          <button class="act selonly" data-q="explain">解释</button>
+          <button class="act selonly" data-q="sum">总结</button>
+          <button class="act agent" id="agentChip">交给 Agent<i>Tab</i></button>
+        </div>
+        <div class="agentrow" id="agentRow">
+          <span>执行</span><span class="pick" id="execPick"><button class="on">Claude Code</button><button>Codex</button><button>DSH</button></span>
+          <span>项目</span><span class="pick" id="projPick"><button class="on">papers</button><button>BrimDeck</button><button>不指定</button></span>
+          <button class="dispatch" id="dispatch">派出去 ↵</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="ipage" id="ipage">
+      <div class="ip-head"><span class="orb"></span><b>小助手</b>
+        <div class="tabs" id="tabs"><button class="on" data-t="run">进行中<em id="nRun"></em></button><button data-t="res">结果<em id="nRes"></em></button><button data-t="his">历史</button></div>
+        <button class="ip-ask" id="ipAsk">问一句 · Alt+Q</button>
+      </div>
+      <div class="ip-list" id="ipList"></div>
+    </div>
+
+    <div class="island" id="island">
+      <button class="pill" id="pill" title="点击展开小助手页">
+        <span class="charge"></span>
+        <span class="idle"><span class="eq"><i></i><i></i><i></i></span>21:42</span>
+        <span class="live"><span class="orb pulse"></span>小助手</span>
+      </button>
+      <button class="orbs" id="orbs" title="派出去的任务，点击查看"></button>
+    </div>
+    <div class="fly" id="fly"></div>
+  </div>
+  </div>
+
+  <h2>这一版定了什么</h2>
+  <ul class="notes">
+    <li><b>一个入口、一个框。</b>唤起后只有一条指令条，不分“办事 / 聊会儿”。有选中文字或框了区域时，它变成这句话的上下文（左侧小标签，可以去掉）。</li>
+    <li><b>四件事共用同一套手势。</b>拖框 → 翻译 / 解释 / 提取文字 / 提问；选中文字后唤起 → 翻译 / 解释 / 总结；直接打字 → 临时对话；<kbd>Tab</kbd> 或“交给 Agent” → 选执行者和项目后派出去。</li>
+    <li><b>翻译沿用现在的框选逻辑</b>：译文盖在原位置，下面一条小工具条（译文 / 看原画面 / 复制 / 重选）。</li>
+    <li><b>回答出现在内容旁边</b>，不遮住被问的那块；没有选区时落在指令条下面。可以接着追问，同一张卡片里往下排。</li>
+    <li><b>默认不留记录。</b>卡片上点“保存”才进岛里的“结果”；派给 Agent 的任务一定进记录。</li>
+    <li><b>唤起时不截全屏。</b>只读选中文字和前台窗口标题；像素只在你拖框时才截取那一块。</li>
+    <li><b>长任务回到岛上。</b>派出去后指令条缩成一枚小圆飞到岛旁，外圈是进度；多个任务并成跑道形；需要你确认时变琥珀色。岛自己那一行不让位、不显示消息。</li>
+    <li><b>岛内小助手页只看不聊</b>：进行中（含等你确认的步骤）、结果、历史三个标签，没有输入框，右上角“问一句”回到屏幕唤起。</li>
+  </ul>
+
+  <h2>不挡视野：这次加的</h2>
+  <ul class="notes">
+    <li><b>都能拖。</b>回答卡按住标题栏拖，指令条按住空白处或左边的 ⠿ 拖；双击回到默认位置。拖过之后它不再自己跳位置，指令条的位置会一直记着。</li>
+    <li><b>指令条自己让路。</b>你框的区域或选中的文字正好在它下面时，它滑到屏幕下方；选区取消后回来。（唤起后在论文标题那一带拖个框试试。）</li>
+    <li><b>按住 <kbd>Ctrl</kbd> 透视。</b>所有浮层瞬间变透明，松开恢复，不用挪东西就能看一眼被挡住的内容。</li>
+    <li><b>收成一行（–）。</b>回答卡缩成只剩标题的小条，再点展开。</li>
+    <li><b>钉住。</b>把回答钉在屏幕上，收起小助手后它还在，可以拖、可以收成一行，边看边干活；✕ 取下。WPF 里是一个不抢焦点的小置顶窗口。</li>
+    <li><b>替换原文。</b>对选中文字做翻译后，可以一键把结果写回原处（实现上是把结果放进剪贴板再发一次粘贴）。</li>
+  </ul>
+
+  <h2>还能加、这版没画的</h2>
+  <ul class="notes">
+    <li><b>持续翻译</b>：把框钉在一块区域上（字幕、聊天窗口、游戏对话），画面变了自动重翻。只在画面有变化时才识别，可用本地模型。</li>
+    <li><b>找回上一张</b>：唤起后按 <kbd>↑</kbd> 找回刚才关掉的那张回答，不用重新问。</li>
+    <li><b>润色 / 改写后替换</b>：选中自己写的一段话 →“润色”“改短”“换成英文”，结果直接替换。</li>
+    <li><b>框里的文字可以直接选</b>：框选后识别出的文字能像网页一样划选复制，不必整块提取。</li>
+    <li><b>读出来</b>：回答卡上一个朗读键，和预留的语音入口配对。</li>
+    <li><b>写脚本并运行</b>：说“帮我把下载文件夹按类型分好”，小助手写出脚本，卡片里显示要执行的内容，确认后运行——这是“掌控电脑”最短的一条路。</li>
+    <li><b>查论文 / 搜资料</b>：选中论文标题 →“找相关工作”，作为后台任务派出去，结果带出处回到岛里的“结果”。</li>
+  </ul>
+
+  <h2>WPF 里怎么落</h2>
+  <table>
+    <tr><th style="width:190px">原型里的东西</th><th>实现方式</th><th style="width:300px">可以接上的现有代码</th></tr>
+    <tr><td>屏幕层</td><td>每个显示器一个无边框透明置顶窗口；压暗是一条带洞的 <code>Path</code>（<code>CombinedGeometry</code> Exclude 选区）。</td><td><code>RegionSelectionWindow</code>、<code>RegionSelectionVisual</code>、<code>AmbientAiOverlay</code></td></tr>
+    <tr><td>边缘光晕</td><td>四条矩形，<code>LinearGradientBrush</code> 填色 + 另一方向的渐变做 <code>OpacityMask</code>；只动 <code>Opacity</code>，不用 BlurEffect，4K 屏上只重绘四条窄带。思考中把呼吸周期从 3 s 缩到 0.9 s。</td><td><code>LensGlowVisual</code>、<code>LensGlowWindow</code></td></tr>
+    <tr><td>指令条 / 回答卡 / 工具条</td><td>都是屏幕层里的 <code>Border</code>（纯色 + 1px 描边 + 圆角），出现用 <code>TranslateTransform</code> + <code>Opacity</code>。玻璃主题下可以换成现有玻璃材质。</td><td><code>RegionTranslationToolbar</code>、<code>RegionTranslationDock</code></td></tr>
+    <tr><td>选中文字</td><td>唤起瞬间读一次前台选区，读不到就当没有。</td><td><code>SelectionReader</code>、<code>DesktopContext</code></td></tr>
+    <tr><td>原位译文</td><td>与现在的区域翻译相同。</td><td><code>RegionTranslateSession</code>、<code>ManualRegionTranslation</code></td></tr>
+    <tr><td>临时对话</td><td>内存里的一段对话，关掉即丢；点“保存”才写账本。</td><td><code>Conversation</code>、<code>ButlerRuntime</code>（已合并成一个输入口）</td></tr>
+    <tr><td>派给 Agent → 岛旁小圆</td><td>飞入是一个 <code>Border</code> 的位置 / 尺寸 / 圆角动画，结束后交给岛旁的圆环。</td><td><code>AgentBridge</code>、<code>AgentDock</code>、<code>AgentProgressRing</code>、<code>AssistantStatusDock</code></td></tr>
+    <tr><td>岛内页</td><td>三个列表，行高固定，不滚动时每页 4 行。</td><td><code>AgentWorkbenchView.Assistant</code>、<code>AssistantLedger</code></td></tr>
+  </table>
+
+  <h2>还需要你定的</h2>
+  <ul class="notes">
+    <li><b>回答位置</b>：上面可以切“选区旁 / 岛下方”对比。我倾向选区旁。</li>
+    <li><b>屏幕动效强度</b>：四边光晕最像手机，但全屏窗口每帧要合成；“只亮顶部”便宜得多，也和岛的位置呼应。</li>
+    <li><b>单击还是长按</b>：长按能避免误触，但每次要多等 0.3 秒。原型里两种都能试。</li>
+    <li><b>旧的岛内对话页</b>：这版直接换成“进行中 / 结果 / 历史”。账本、提醒、“关于我”收进设置，还是保留一个入口？</li>
+  </ul>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const stage = $('stage'), ov = $('ov'), frame = $('frame'), bar = $('bar'), card = $('card'), inp = $('inp');
+const W = 1180, H = 664;
+const opt = { pos:'near', glow:'full', hold:'tap' };
+let scn = 0, strm = 0, region = null, hasSel = false, agentOpen = false, cardAnchor = null, turns = 0, answerN = 0;
+const tasks = [], saved = [];
+let tab = 'run';
+let barMoved = false; const ORIG = $('sel').textContent;
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const rel = el => { const s = stage.getBoundingClientRect(), r = el.getBoundingClientRect(); return { x:r.left - s.left, y:r.top - s.top, w:r.width, h:r.height }; };
+
+const TEXT = {
+  selT: '我们的方法用一个轻量编码器给每个段落打分，只保留得分最高的几段，阅读开销降低了 71%，而回答准确率的损失不到一个点。',
+  selE: '这句话是论文的核心做法和结果：\n· 做法：先用一个很小的模型给所有段落打分，只把最相关的几段交给大模型读。\n· 结果：要读的内容少了约七成，准确率只掉不到 1 个百分点。\n· 留意：“不到一个点”是在他们自己选的三个基准上测的。',
+  selS: '先筛后读：轻量编码器挑出少数段落，阅读开销 −71%，准确率几乎不变。',
+  regL: '我们的方法用一个轻量编码器给每个段落打分，只保留得分最高的几段，阅读开销降低了 71%，而回答准确率的损失不到一个点。我们还证明，这个路由步骤无需重新训练就能迁移到其他领域。',
+  regD: '# 只保留值得读的段落\n按查询给每个段落打分，取分数最高的 k 段返回。\n# 待办：把编码器调用合并成批处理',
+  regE: '（示例回答）框里这块内容在说：先对所有段落做一次便宜的打分，再只读分数最高的几段。右边的代码正是这一步——route() 排序后取前 k 个。',
+  ocr: '已提取 3 行文字并复制到剪贴板。',
+  chat: [
+    'Sparse routing 是在生成之前先做一次筛选：用小模型给段落打分，只留最相关的几段。普通 RAG 通常把检索到的内容全部塞给大模型。差别在于“读多少”由谁决定。',
+    '适合，但要换打分信号。代码库里相关性更多来自调用关系和符号引用，纯语义打分容易漏掉被间接依赖的文件。可以先用符号索引粗筛，再做路由。',
+    '可以。要我把这件事交给 Agent 在你的仓库里试一下吗？按 Tab 就能派出去。'
+  ]
+};
+
+/* ---------- 唤起 / 收起 ---------- */
+function summon() {
+  if (stage.classList.contains('summoned')) return;
+  closePage();
+  stage.classList.add('summoned');
+  syncContext(); avoid();
+  setTimeout(() => inp.focus({ preventScroll:true }), 60);
+}
+function dismiss() {
+  strm++;
+  stage.classList.remove('summoned', 'region', 'busy');
+  clearRegion(); hideCard(); setAgent(false);
+  inp.value = ''; inp.blur(); onType();
+}
+function toggle() { stage.classList.contains('summoned') ? dismiss() : summon(); }
+function reset() { scn++; dismiss(); closePage(); setSel(false); $('sel').textContent = ORIG; document.querySelectorAll('.pinned').forEach(n => n.remove()); barMoved = false; Object.assign(bar.style, { left:'', top:'', marginLeft:'' }); tasks.length = 0; saved.length = 0; answerN = 0; renderIsland(); }
+
+function setSel(on) { hasSel = on; $('sel').classList.toggle('on', on); $('selBtn').classList.toggle('on', on); syncContext(); avoid(); }
+function syncContext() {
+  const c = $('ctx'); let t = '';
+  if (region) t = '框选区域 ' + Math.round(region.w * 1.63) + '×' + Math.round(region.h * 1.63);
+  else if (hasSel) t = '选中文字 · ' + $('sel').textContent.length + ' 字符';
+  c.classList.toggle('show', !!t); $('ctxText').textContent = t;
+  document.querySelectorAll('.selonly').forEach(b => b.style.display = (hasSel && !region) ? '' : 'none');
+  $('hint').textContent = region ? '对这块区域提问，或用上面的按钮' : hasSel ? '对选中的这句话：' : '拖框选任何地方 · 按住 Ctrl 透视 · Esc 收起';
+  inp.placeholder = (region || hasSel) ? '就这块内容问点什么…' : '问点什么，或在屏幕上拖一个框…';
+}
+
+/* ---------- 框选 ---------- */
+function showRegion(r, dragging) {
+  region = r; stage.classList.add('region');
+  frame.classList.toggle('drag', !!dragging);
+  Object.assign(frame.style, { display:'block', left:r.x + 'px', top:r.y + 'px', width:r.w + 'px', height:r.h + 'px' });
+  $('sz').textContent = Math.round(r.w * 1.63) + ' × ' + Math.round(r.h * 1.63);
+}
+function clearRegion() {
+  region = null; stage.classList.remove('region');
+  frame.style.display = 'none'; $('selbar').classList.remove('show'); $('tbar').classList.remove('show');
+  $('trans').style.display = 'none'; syncContext(); avoid();
+}
+/* 指令条挡住了要看的内容时自己让到下面；手动拖过就不再自动动 */
+function avoid() {
+  if (barMoved) return;
+  const a = anchorRect(), bx = W / 2 - 270, bw = 540, bt = 48, bh = bar.offsetHeight;
+  const hit = a && stage.classList.contains('summoned') && a.x < bx + bw && a.x + a.w > bx && a.y < bt + bh + 6;
+  bar.style.top = hit ? (H - 38 - bh - 16) + 'px' : '';
+}
+function placeBelow(el, r, w) {
+  el.classList.add('show');
+  const bw = w || el.offsetWidth, bh = el.offsetHeight;
+  let y = r.y + r.h + 8; if (y + bh > H - 44) y = r.y - bh - 8; if (y < 44) y = r.y + 8;
+  el.style.left = clamp(r.x + r.w / 2 - bw / 2, 10, W - bw - 10) + 'px'; el.style.top = y + 'px';
+}
+function commitRegion() { avoid(); hideCard(); $('tbar').classList.remove('show'); $('trans').style.display = 'none'; placeBelow($('selbar'), region); syncContext(); }
+
+let drag = null;
+ov.addEventListener('mousedown', e => {
+  if (!stage.classList.contains('summoned') || e.target.closest('.plate')) return;
+  const s = stage.getBoundingClientRect(); drag = { x:e.clientX - s.left, y:e.clientY - s.top, moved:false };
+  e.preventDefault();
+});
+window.addEventListener('mousemove', e => {
+  if (!drag) return;
+  const s = stage.getBoundingClientRect(), x = clamp(e.clientX - s.left, 0, W), y = clamp(e.clientY - s.top, 0, H);
+  if (!drag.moved && Math.abs(x - drag.x) + Math.abs(y - drag.y) < 6) return;
+  if (!drag.moved) { drag.moved = true; clearRegion(); hideCard(); }
+  showRegion({ x:Math.min(x, drag.x), y:Math.min(y, drag.y), w:Math.abs(x - drag.x), h:Math.abs(y - drag.y) }, true);
+});
+window.addEventListener('mouseup', () => {
+  if (!drag) return; const d = drag; drag = null;
+  if (!d.moved) return;
+  if (region.w < 24 || region.h < 16) { clearRegion(); return; }
+  commitRegion(); inp.focus({ preventScroll:true });
+});
+
+/* ---------- 回答卡 ---------- */
+function anchorRect() { return region || (hasSel ? rel($('sel')) : null); }
+function placeCard() {
+  if (card.manual) return;
+  const a = cardAnchor, cw = 350, ch = card.offsetHeight; let x, y;
+  if (!a || opt.pos === 'top') {
+    /* 跟着指令条走：条在上面就贴在它下面，条被拖到/让到下面就贴在它上面 */
+    x = clamp(bar.offsetLeft + bar.offsetWidth / 2 - cw / 2, 10, W - cw - 10);
+    y = bar.offsetTop + bar.offsetHeight + 8; if (y + ch > H - 44) y = bar.offsetTop - ch - 8;
+  }
+  else {
+    x = a.x + a.w + 12; y = a.y;
+    if (x + cw > W - 10) x = a.x - cw - 12;
+    if (x < 10) { x = clamp(a.x, 10, W - cw - 10); y = a.y + a.h + 12; }
+  }
+  card.style.left = x + 'px'; card.style.top = clamp(y, 44, Math.max(44, H - ch - 44)) + 'px';
+}
+function hideCard() { card.manual = false; card.classList.remove('show', 'mini'); $('cBody').innerHTML = ''; turns = 0; cardAnchor = null; stage.classList.remove('busy'); }
+async function answer(kind, src, question, text) {
+  const my = ++strm;
+  if (!card.classList.contains('show')) { cardAnchor = anchorRect(); $('cSave').textContent = '保存'; }
+  $('cKind').textContent = kind; $('cSrc').textContent = src; card.classList.remove('mini');
+  $('cRep').style.display = (kind === '翻译' && !region && hasSel) ? '' : 'none';
+  $('selbar').classList.remove('show');
+  const body = $('cBody');
+  if (question) { const q = document.createElement('div'); q.className = 'turn-q'; q.textContent = question; body.appendChild(q); }
+  const a = document.createElement('div'); a.className = 'turn-a wait'; body.appendChild(a);
+  while (body.children.length > 4) body.removeChild(body.firstChild);
+  turns++; card.classList.add('show'); placeCard();
+  stage.classList.add('busy');
+  await wait(520); if (my !== strm) return;
+  for (let i = 0; i < text.length; i += 2) {
+    a.textContent = text.slice(0, i + 2); if (i % 12 === 0) placeCard();
+    await wait(16); if (my !== strm) return;
+  }
+  a.classList.remove('wait'); placeCard(); stage.classList.remove('busy');
+}
+const srcLabel = () => region ? '框选区域' : hasSel ? '选中文字' : '临时对话';
+
+function doTranslate() {
+  if (region) {
+    const cx = region.x + region.w / 2, cy = region.y + region.h / 2, e = rel($('editor'));
+    const dark = cx > e.x && cx < e.x + e.w && cy > e.y && cy < e.y + e.h;
+    const t = $('trans'); t.className = 'trans ' + (dark ? 'dark' : 'light');
+    t.textContent = dark ? TEXT.regD : TEXT.regL; t.style.whiteSpace = dark ? 'pre-wrap' : 'normal';
+    Object.assign(t.style, { display:'block', opacity:1, left:region.x + 'px', top:region.y + 'px', width:region.w + 'px', height:region.h + 'px' });
+    $('selbar').classList.remove('show'); hideCard();
+    setTb('show'); placeBelow($('tbar'), region);
+  } else if (hasSel) answer('翻译', '选中文字 · 英 → 中', '', TEXT.selT);
+}
+function setTb(v) { document.querySelectorAll('#tbar [data-tb]').forEach(b => b.classList.toggle('on', b.dataset.tb === v)); }
+function doExplain() { answer('解释', srcLabel(), '', region ? TEXT.regE : TEXT.selE); }
+function ask(q) {
+  const ctx = region || hasSel, first = turns === 0;
+  const t = ctx && first ? (region ? TEXT.regE : TEXT.selE) : TEXT.chat[answerN++ % TEXT.chat.length];
+  answer(ctx ? '回答' : '临时对话', srcLabel(), q, t);
+}
+
+$('selbar').addEventListener('click', e => {
+  const d = e.target.dataset.do; if (!d) return;
+  if (d === 'translate') doTranslate();
+  if (d === 'explain') doExplain();
+  if (d === 'ocr') answer('提取文字', '框选区域', '', TEXT.ocr);
+  if (d === 'ask') { $('selbar').classList.remove('show'); inp.focus(); }
+  if (d === 'clear') clearRegion();
+});
+$('tbar').addEventListener('click', e => {
+  const d = e.target.dataset.tb; if (!d) return;
+  if (d === 'show' || d === 'orig') { $('trans').style.opacity = d === 'show' ? 1 : 0; setTb(d); }
+  if (d === 'copy') { e.target.textContent = '已复制'; setTimeout(() => e.target.textContent = '复制', 900); }
+  if (d === 're' || d === 'close') clearRegion();
+});
+$('chips').addEventListener('click', e => {
+  const q = e.target.dataset.q; if (!q) return;
+  if (q === 'translate') doTranslate();
+  if (q === 'explain') doExplain();
+  if (q === 'sum') answer('总结', '选中文字', '', TEXT.selS);
+});
+$('ctxX').onclick = () => { if (region) clearRegion(); else setSel(false); hideCard(); };
+$('cClose').onclick = () => { strm++; hideCard(); };
+$('cCopy').onclick = e => { e.target.textContent = '已复制'; setTimeout(() => e.target.textContent = '复制', 900); };
+$('cSave').onclick = e => {
+  if (e.target.textContent !== '保存') return;
+  const a = [...document.querySelectorAll('#cBody .turn-a')].pop();
+  saved.unshift({ kind:$('cKind').textContent, text:a ? a.textContent : '', src:$('cSrc').textContent });
+  e.target.textContent = '已保存 ✓'; renderPage();
+};
+const lastAnswer = () => { const a = [...document.querySelectorAll('#cBody .turn-a')].pop(); return a ? a.textContent : ''; };
+$('cMini').onclick = () => card.classList.toggle('mini');
+$('cHead').ondblclick = e => { if (e.target.closest('button')) return; card.manual = false; placeCard(); };
+$('cRep').onclick = () => { $('sel').textContent = lastAnswer(); strm++; hideCard(); };
+function pin() {
+  const n = document.createElement('div'); n.className = 'plate pinned';
+  n.innerHTML = `<div class="c-head"><span class="grip">⠿</span><b>${$('cKind').textContent}</b><span>已钉住</span><button class="act x" data-n="mini" title="收成一行">–</button><button class="act x" data-n="x" title="取下">✕</button></div><div class="n-body"></div>`;
+  n.querySelector('.n-body').textContent = lastAnswer();
+  n.style.left = card.style.left; n.style.top = card.style.top;
+  n.addEventListener('click', e => { const d = e.target.dataset.n; if (d === 'mini') n.classList.toggle('mini'); if (d === 'x') n.remove(); });
+  stage.appendChild(n); draggable(n, n.querySelector('.c-head'));
+  strm++; hideCard();
+}
+$('cPin').onclick = pin;
+function draggable(el, handle, moved) {
+  handle.addEventListener('mousedown', e => {
+    if (e.target.closest('button,input,.pick,.ctx')) return;
+    const s = stage.getBoundingClientRect(), r = rel(el), ox = e.clientX - s.left - r.x, oy = e.clientY - s.top - r.y;
+    e.preventDefault(); e.stopPropagation(); stage.classList.add('dragging');
+    const mv = ev => {
+      el.style.marginLeft = '0';
+      el.style.left = clamp(ev.clientX - s.left - ox, 4, W - r.w - 4) + 'px';
+      el.style.top = clamp(ev.clientY - s.top - oy, 4, H - 34) + 'px';
+      if (moved) moved();
+    };
+    const up = () => { window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); stage.classList.remove('dragging'); };
+    window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
+  });
+}
+draggable(card, $('cHead'), () => card.manual = true);
+draggable(bar, bar.querySelector('.b-row'), () => barMoved = true);
+bar.querySelector('.grip').ondblclick = () => { barMoved = false; Object.assign(bar.style, { left:'', top:'', marginLeft:'' }); avoid(); };
+document.addEventListener('keydown', e => { if (e.key === 'Control') stage.classList.add('peek'); });
+document.addEventListener('keyup', e => { if (e.key === 'Control') stage.classList.remove('peek'); });
+window.addEventListener('blur', () => stage.classList.remove('peek'));
+$('cAgent').onclick = () => { inp.value = '接着上面这段回答，帮我落到项目里'; onType(); setAgent(true); inp.focus(); };
+
+/* ---------- 指令条 ---------- */
+function onType() {
+  const v = inp.value.trim();
+  $('send').classList.toggle('go', !!v);
+  $('agentChip').classList.toggle('suggest', !agentOpen && /^(帮我|请帮|替我|@)/.test(v));
+}
+function setAgent(on) { agentOpen = on; $('agentRow').classList.toggle('show', on); $('agentChip').classList.toggle('on', on); onType(); if (card.classList.contains('show')) placeCard(); }
+function submit() {
+  const v = inp.value.trim();
+  if (agentOpen) { dispatch(v || '把这篇论文的相关工作整理成对比表'); return; }
+  if (!v) return;
+  inp.value = ''; onType(); ask(v);
+}
+inp.addEventListener('input', onType);
+inp.addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); submit(); }
+  if (e.key === 'Tab') { e.preventDefault(); setAgent(!agentOpen); }
+});
+$('send').onclick = submit; $('dispatch').onclick = submit;
+$('agentChip').onclick = () => { setAgent(!agentOpen); inp.focus(); };
+document.querySelectorAll('.pick').forEach(p => p.addEventListener('click', e => {
+  if (e.target.tagName !== 'BUTTON') return; p.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === e.target));
+}));
+
+/* ---------- 派给 Agent ---------- */
+function dispatch(title) {
+  const exec = $('execPick').querySelector('.on').textContent, proj = $('projPick').querySelector('.on').textContent;
+  const b = rel(bar), fly = $('fly'), isl = rel($('pill'));
+  Object.assign(fly.style, { display:'block', transition:'none', left:b.x + 'px', top:b.y + 'px', width:b.w + 'px', height:b.h + 'px', borderRadius:'18px', opacity:1 });
+  dismiss();
+  fly.offsetWidth; fly.style.transition = '';
+  const tx = W / 2 + 95 + 6 + tasks.length * 28;
+  Object.assign(fly.style, { left:tx + 'px', top:'8px', width:'30px', height:'30px', borderRadius:'15px', opacity:.2 });
+  setTimeout(() => {
+    fly.style.display = 'none';
+    tasks.push({ title, exec, proj, p:4, state:'run', asked:tasks.length > 0, step:'正在读取项目…' });
+    renderIsland();
+  }, 440);
+}
+const STEPS = ['正在读取项目…', '在查相关文件', '正在整理内容', '写入结果', '检查一遍'];
+setInterval(() => {
+  let ch = false;
+  tasks.forEach(t => {
+    if (t.state !== 'run') return; ch = true;
+    t.p = Math.min(100, t.p + 3 + Math.random() * 3); t.step = STEPS[Math.min(4, Math.floor(t.p / 21))];
+    if (!t.asked && t.p >= 46) { t.asked = true; t.state = 'ask'; t.step = '想运行：pip install pandas'; }
+    if (t.p >= 100) { t.state = 'done'; t.step = '完成 · 已生成 related-work.md'; }
+  });
+  if (ch) renderIsland();
+}, 520);
+const ring = (t, r) => { const c = 2 * Math.PI * r, s = r + 2; return `<svg viewBox="0 0 ${s * 2} ${s * 2}"><circle class="tr" cx="${s}" cy="${s}" r="${r}"/><circle class="pr" cx="${s}" cy="${s}" r="${r}" stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - t.p / 100)}"/></svg>`; };
+const tkHtml = (t, r) => `<span class="tk ${t.state}">${ring(t, r)}${t.state === 'done' ? '✓' : t.exec[0]}</span>`;
+function renderIsland() {
+  const o = $('orbs'), show = tasks.slice(-4);
+  o.innerHTML = show.map(t => tkHtml(t, 10.5)).join('') + (tasks.length > 4 ? `<span class="more">+${tasks.length - 4}</span>` : '');
+  o.classList.toggle('has', tasks.length > 0);
+  renderPage();
+}
+
+/* ---------- 岛内页 ---------- */
+function openPage(t) { dismiss(); if (t) tab = t; stage.classList.add('paged'); renderPage(); }
+function closePage() { stage.classList.remove('paged'); }
+function renderPage() {
+  const run = tasks.filter(t => t.state !== 'done'), done = tasks.filter(t => t.state === 'done');
+  $('nRun').textContent = run.length || ''; $('nRes').textContent = (done.length + saved.length) || '';
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === tab));
+  const L = $('ipList'); let h = '';
+  if (tab === 'run') {
+    h = run.slice(0, 4).map(t => {
+      const i = tasks.indexOf(t);
+      return `<div class="row">${tkHtml(t, 12.5)}<div class="mid"><div class="tt">${esc(t.title)}</div><div class="st ${t.state === 'ask' ? 'w' : ''}">${t.exec} · ${t.proj} · ${esc(t.step)}</div></div>` +
+        (t.state === 'ask' ? `<button class="rb yes" data-ok="${i}">允许</button><button class="rb" data-stop="${i}">拒绝</button>` : `<span class="st">${Math.round(t.p)}%</span><button class="rb" data-stop="${i}">停止</button>`) + `</div>`;
+    }).join('') || `<div class="empty">现在没有在跑的任务。<br>按 Alt+Q，说“帮我…”，再按 Tab 就能派出去。</div>`;
+  } else if (tab === 'res') {
+    h = done.map(t => `<div class="row">${tkHtml(t, 12.5)}<div class="mid"><div class="tt">${esc(t.title)}</div><div class="st">${t.exec} · ${t.proj} · ${esc(t.step)}</div></div><button class="rb">打开</button></div>`).join('') +
+        saved.map(s => `<div class="row"><span class="kind">${s.kind[0]}</span><div class="mid"><div class="tt">${esc(s.text)}</div><div class="st">${s.kind} · ${esc(s.src)} · 刚刚保存</div></div><button class="rb">复制</button></div>`).join('');
+    h = h || `<div class="empty">还没有结果。<br>快速问答默认不留记录，在回答卡上点“保存”才会出现在这里。</div>`;
+  } else {
+    h = `<div class="daysum">今天：翻译 6 次 · 问答 3 次 · 派出任务 ${tasks.length} 个（未保存的问答只记次数，不记内容）</div>` +
+        [['译', '区域翻译 · arxiv.example', '21:36 · 英 → 中 · 本地模型'], ['译', '区域翻译 · router.py', '20:58 · 英 → 中 · 本地模型'], ['A', '给 README 补上安装步骤', '昨天 · Codex · BrimDeck · 完成']]
+          .map(r => `<div class="row"><span class="kind">${r[0]}</span><div class="mid"><div class="tt">${r[1]}</div><div class="st">${r[2]}</div></div></div>`).join('');
+  }
+  L.innerHTML = h;
+}
+const esc = s => s.replace(/[&<>]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;' }[c]));
+$('tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { tab = b.dataset.t; renderPage(); } });
+$('ipList').addEventListener('click', e => {
+  const d = e.target.dataset;
+  if (d.ok !== undefined) { const t = tasks[+d.ok]; t.state = 'run'; t.step = '继续中…'; renderIsland(); }
+  if (d.stop !== undefined) { tasks.splice(+d.stop, 1); renderIsland(); }
+});
+$('ipAsk').onclick = () => { closePage(); summon(); };
+$('pill').onclick = () => { if (!stage.classList.contains('summoned')) openPage(); };
+$('orbs').onclick = () => openPage(tasks.some(t => t.state !== 'done') ? 'run' : 'res');
+stage.addEventListener('mousedown', e => { if (stage.classList.contains('paged') && !e.target.closest('.ipage')) closePage(); });
+
+/* ---------- 快捷键：单击 / 长按 ---------- */
+let holdT = null;
+function press() {
+  if (opt.hold === 'tap' || stage.classList.contains('summoned')) { toggle(); return; }
+  if (holdT) return;
+  $('pill').classList.add('charging');
+  holdT = setTimeout(() => { release(); summon(); }, 340);
+}
+function release() { clearTimeout(holdT); holdT = null; $('pill').classList.remove('charging'); }
+document.addEventListener('keydown', e => {
+  if (e.altKey && e.code === 'KeyQ') { e.preventDefault(); if (!e.repeat) press(); }
+  else if (e.key === 'Escape') {
+    if (stage.classList.contains('paged')) closePage();
+    else if (card.classList.contains('show')) { strm++; hideCard(); }
+    else if (region) clearRegion();
+    else dismiss();
+  }
+});
+document.addEventListener('keyup', e => { if (e.code === 'KeyQ' || e.key === 'Alt') release(); });
+$('summonBtn').addEventListener('mousedown', press);
+$('summonBtn').addEventListener('mouseup', release);
+$('summonBtn').addEventListener('mouseleave', release);
+$('selBtn').onclick = () => { if (region) clearRegion(); hideCard(); setSel(!hasSel); };
+$('resetBtn').onclick = reset;
+document.querySelectorAll('.seg[data-opt]').forEach(s => s.addEventListener('click', e => {
+  if (e.target.tagName !== 'BUTTON') return;
+  s.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === e.target));
+  opt[s.dataset.opt] = e.target.dataset.v;
+  if (s.dataset.opt === 'glow') { stage.classList.remove('glow-full', 'glow-top', 'glow-none'); stage.classList.add('glow-' + opt.glow); }
+  if (s.dataset.opt === 'pos' && card.classList.contains('show')) placeCard();
+}));
+
+/* ---------- 四个演示 ---------- */
+async function typeIn(text, my) { for (let i = 1; i <= text.length; i++) { inp.value = text.slice(0, i); onType(); await wait(38); if (my !== scn) return false; } return true; }
+async function play(n) {
+  reset(); const my = ++scn; const ok = async ms => { await wait(ms); return my === scn; };
+  if (n === 1) {
+    summon(); if (!await ok(800)) return;
+    const p = rel($('p2')); showRegion({ x:p.x - 6, y:p.y - 4, w:20, h:10 }, true);
+    if (!await ok(60)) return; showRegion({ x:p.x - 6, y:p.y - 4, w:p.w + 12, h:p.h + 8 });
+    if (!await ok(560)) return; commitRegion();
+    if (!await ok(800)) return; doTranslate();
+  } else if (n === 2) {
+    if (!await ok(300)) return; setSel(true);
+    if (!await ok(700)) return; summon();
+    if (!await ok(900)) return; doExplain();
+  } else if (n === 3) {
+    summon(); if (!await ok(700)) return;
+    if (!await typeIn('sparse routing 和普通 RAG 有什么区别？', my)) return;
+    if (!await ok(250)) return; submit();
+    if (!await ok(3600)) return;
+    if (!await typeIn('那它适合代码库检索吗', my)) return;
+    if (!await ok(250)) return; submit();
+  } else if (n === 5) {
+    if (!await ok(300)) return; setSel(true);
+    if (!await ok(600)) return; summon();
+    if (!await ok(800)) return; doExplain();
+    if (!await ok(3400)) return;
+    card.manual = true; card.style.transition = 'left .6s, top .6s';
+    card.style.left = '800px'; card.style.top = '380px';
+    if (!await ok(1100)) return; card.style.transition = '';
+    pin(); if (!await ok(700)) return; dismiss();
+  } else if (n === 6) {
+    summon(); if (!await ok(700)) return;
+    const q = rel($('p1')); showRegion({ x:q.x + 200, y:q.y - 70, w:400, h:120 }, true); commitRegion();
+  } else {
+    summon(); if (!await ok(700)) return;
+    if (!await typeIn('帮我把这篇论文的相关工作整理成对比表', my)) return;
+    if (!await ok(500)) return; setAgent(true);
+    if (!await ok(1100)) return; submit();
+    if (!await ok(1700)) return; openPage('run');
+  }
+}
+document.querySelectorAll('[data-scn]').forEach(b => b.onclick = () => play(+b.dataset.scn));
+renderIsland(); syncContext();
+const m = location.hash.match(/demo=(\d)/); if (m) play(+m[1]);
+</script>
+</body>
+</html>

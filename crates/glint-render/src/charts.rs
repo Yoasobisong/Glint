@@ -4,8 +4,8 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND,
-    D2D1_ELLIPSE, D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES1,
+    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND, D2D1_ELLIPSE,
+    D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES1,
     D2D1_SWEEP_DIRECTION_CLOCKWISE, ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush,
     ID2D1StrokeStyle,
 };
@@ -16,6 +16,72 @@ fn to_c(c: Color4) -> D2D1_COLOR_F {
         g: c.g,
         b: c.b,
         a: c.a,
+    }
+}
+
+/// A timestamp-positioned run. The caller splits missing samples and long gaps,
+/// so neither its line nor its fill connects across unavailable readings.
+pub fn draw_chart_path(
+    factory: &ID2D1Factory1,
+    d2d: &ID2D1DeviceContext,
+    brush: &ID2D1SolidColorBrush,
+    points: &[(f32, f32)],
+    baseline: f32,
+    color: Color4,
+    fill_alpha: f32,
+    stroke_width: f32,
+) {
+    if points.len() < 2 {
+        return;
+    }
+    unsafe {
+        let (Ok(fill), Ok(line)) = (factory.CreatePathGeometry(), factory.CreatePathGeometry())
+        else {
+            return;
+        };
+        let (Ok(fs), Ok(ls)) = (fill.Open(), line.Open()) else {
+            return;
+        };
+        fs.BeginFigure(
+            D2D_POINT_2F {
+                x: points[0].0,
+                y: baseline,
+            },
+            D2D1_FIGURE_BEGIN_FILLED,
+        );
+        for (i, &(x, y)) in points.iter().enumerate() {
+            let point = D2D_POINT_2F { x, y };
+            fs.AddLine(point);
+            if i == 0 {
+                ls.BeginFigure(point, D2D1_FIGURE_BEGIN_HOLLOW);
+            } else {
+                ls.AddLine(point);
+            }
+        }
+        fs.AddLine(D2D_POINT_2F {
+            x: points.last().unwrap().0,
+            y: baseline,
+        });
+        fs.EndFigure(D2D1_FIGURE_END_CLOSED);
+        ls.EndFigure(D2D1_FIGURE_END_OPEN);
+        if fs.Close().is_err() || ls.Close().is_err() {
+            return;
+        }
+        brush.SetColor(&to_c(color.with_alpha(fill_alpha * color.a)));
+        d2d.FillGeometry(&fill, brush, None);
+        brush.SetColor(&to_c(color));
+        let properties = D2D1_STROKE_STYLE_PROPERTIES1 {
+            startCap: D2D1_CAP_STYLE_ROUND,
+            endCap: D2D1_CAP_STYLE_ROUND,
+            lineJoin: D2D1_LINE_JOIN_ROUND,
+            ..Default::default()
+        };
+        if let Ok(style) = factory.CreateStrokeStyle(&properties, None) {
+            let style: ID2D1StrokeStyle = style.into();
+            d2d.DrawGeometry(&line, brush, stroke_width, &style);
+        } else {
+            d2d.DrawGeometry(&line, brush, stroke_width, None);
+        }
     }
 }
 
@@ -122,17 +188,7 @@ pub fn draw_bipolar_chart(
         );
     }
     draw_sparkline(
-        factory,
-        d2d,
-        brush,
-        x,
-        y,
-        w,
-        half_h,
-        down_norm,
-        down_col,
-        0.18,
-        1.5,
+        factory, d2d, brush, x, y, w, half_h, down_norm, down_col, 0.18, 1.5,
     );
 
     if up_norm.len() >= 2 {
@@ -147,7 +203,10 @@ pub fn draw_bipolar_chart(
                         let py = mid_y + v * half_h;
                         let pt = D2D_POINT_2F { x: px, y: py };
                         if i == 0 {
-                            fs.BeginFigure(D2D_POINT_2F { x: px, y: mid_y }, D2D1_FIGURE_BEGIN_FILLED);
+                            fs.BeginFigure(
+                                D2D_POINT_2F { x: px, y: mid_y },
+                                D2D1_FIGURE_BEGIN_FILLED,
+                            );
                             fs.AddLine(pt);
                             ls.BeginFigure(pt, D2D1_FIGURE_BEGIN_HOLLOW);
                         } else {

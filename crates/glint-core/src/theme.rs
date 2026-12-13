@@ -106,6 +106,7 @@ impl ThemeKind {
                 antigravity: Color4::from_hex(0x9CB9FF, 1.0),
                 cursor: Color4::from_hex(0xD4D5DF, 1.0),
                 shadow_opacity: 0.28,
+                ..ThemePalette::secondary_tokens(false)
             },
             // Exact tokens from BrimDeck light.json
             ThemeKind::Light => ThemePalette {
@@ -130,6 +131,7 @@ impl ThemeKind {
                 antigravity: Color4::from_hex(0x3B6FE0, 1.0),
                 cursor: Color4::from_hex(0x6E6E78, 1.0),
                 shadow_opacity: 0.20,
+                ..ThemePalette::secondary_tokens(true)
             },
             // Exact tokens from BrimDeck glass.json + GlassPaint.cs
             ThemeKind::Glass => ThemePalette {
@@ -154,6 +156,7 @@ impl ThemeKind {
                 antigravity: Color4::from_hex(0x9CB9FF, 1.0),
                 cursor: Color4::from_hex(0xD4D5DF, 1.0),
                 shadow_opacity: 0.30,
+                ..ThemePalette::secondary_tokens(false)
             },
         }
     }
@@ -182,6 +185,90 @@ pub struct ThemePalette {
     pub antigravity: Color4,
     pub cursor: Color4,
     pub shadow_opacity: f32,
+    pub menu_detail: Color4,
+    pub on_accent: Color4,
+    pub danger: Color4,
+    pub liked: Color4,
+    pub range_fill: Color4,
+    pub clock: Color4,
+    pub equalizer: Color4,
+    pub shadow: Color4,
+    pub indicator: Color4,
+    pub indicator_progress: Color4,
+    pub cover_placeholder: Color4,
+    pub cover_outline: Color4,
+    pub ring_track: Color4,
+    pub pressed: Color4,
+    pub outline: Color4,
+    pub input: Color4,
+    pub scroll_thumb: Color4,
+    pub seek_rail: Color4,
+    pub row_divider: Color4,
+    pub row_hover: Color4,
+    pub popup: Color4,
+    pub popup_border: Color4,
+    pub tooltip: Color4,
+    pub tooltip_border: Color4,
+    pub bubble: Color4,
+    pub bubble_border: Color4,
+    pub rim_width:f32, pub shadow_blur:f32, pub shadow_depth:f32, pub scanlines:f32,
+    pub pixel:f32, pub texture:f32,
+}
+
+impl ThemePalette {
+    fn secondary_tokens(light:bool)->Self {
+        let ink = Color4::from_hex(if light {0x1D1D1F}else{0xF5F5F7},1.0);
+        let fill = Color4::from_hex(if light {0xFFFFFF}else{0x1A1A1D},1.0);
+        Self {
+            surface_top: ink,
+            surface_bottom: ink,
+            rim: ink,
+            switch_fill: ink,
+            pill_fill: ink,
+            card_fill: ink,
+            card_hover: ink,
+            card_border: ink,
+            track: ink,
+            text_primary: ink,
+            text_secondary: ink,
+            text_muted: ink,
+            accent: ink,
+            warning: ink,
+            critical: ink,
+            good: ink,
+            claude: ink,
+            codex: ink,
+            antigravity: ink,
+            cursor: ink,
+            menu_detail: ink,
+            on_accent: ink,
+            danger: ink,
+            liked: ink,
+            range_fill: ink,
+            clock: ink,
+            equalizer: ink,
+            shadow: Color4::from_hex(0x000000,1.0),
+            indicator: ink,
+            indicator_progress: ink,
+            cover_placeholder: ink,
+            cover_outline: ink,
+            ring_track: ink,
+            pressed: ink,
+            outline: ink,
+            input: fill,
+            scroll_thumb: ink,
+            seek_rail: ink,
+            row_divider: ink,
+            row_hover: ink,
+            popup: fill,
+            popup_border: ink,
+            tooltip: fill,
+            tooltip_border: ink,
+            bubble: fill,
+            bubble_border: ink,
+            shadow_opacity:0.28,rim_width:1.0,shadow_blur:14.0,shadow_depth:4.0,scanlines:0.0,pixel:0.0,texture:0.0,
+        }
+    }
 }
 
 #[cfg(test)]

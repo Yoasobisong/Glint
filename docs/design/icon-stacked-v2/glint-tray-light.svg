@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" role="img" aria-label="Glint — layered G tray icon">
+  <defs>
+    <mask id="rearVisible" maskUnits="userSpaceOnUse" x="0" y="0" width="32" height="32">
+      <rect width="32" height="32" fill="white"/>
+      <rect x="6.45" y="11.2" width="15.35" height="15.1" rx="4.2" fill="black" transform="rotate(-11 14.125 18.75)"/>
+    </mask>
+  </defs>
+  <g fill="none" stroke="#f4f8ff" stroke-width="2.25" stroke-linejoin="round">
+    <g mask="url(#rearVisible)">
+      <rect x="11.5" y="5.75" width="13.875" height="15.25" rx="3.5" transform="rotate(13 18.4375 13.375)"/>
+    </g>
+    <path d="M20 15C19.5 13 18.4 12 16.4 12H11C8.5 12 7.25 13.5 7.25 16V21.5C7.25 24 8.6 25.5 11 25.5H17.2C19.8 25.5 21 24.2 21 21.5V19H14.9" transform="rotate(-11 14.125 18.75)" stroke-linecap="round"/>
+  </g>
+</svg>

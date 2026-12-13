@@ -1,0 +1,634 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glint · 小助手 v8 — 三种截然不同的产品形态对比</title>
+<style>
+  :root {
+    --bg: #090b10; --line: rgba(255,255,255,.10); --txt: #f2f5fb; --muted: #8c96aa;
+    --who: #F0B54A; --who2: #ff7f5e;
+    --a: #68a5ff; --b: #b698ff; --c: #52dec6; --ok: #5be0a0; --warn: #f4ba54; --bad: #ff7a70;
+    --glass: rgba(14, 17, 25, .78); --glass-edge: rgba(255,255,255,.14); --glass-hi: rgba(255,255,255,.22);
+    --card: rgba(255,255,255,.065); --card2: rgba(255,255,255,.11); --card3: rgba(255,255,255,.16);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; background: var(--bg); color: var(--txt);
+    font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1240px; margin: 0 auto; padding: 20px 24px 56px; }
+
+  .topbar { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand-mark { width: 30px; height: 30px; border-radius: 10px; background: linear-gradient(140deg,#68a5ff,#3c548f); display: grid; place-items: center; font-weight: 700; color: #fff; }
+  .brand h1 { margin: 0; font-size: 17px; }
+  .brand span { font-size: 12px; color: var(--muted); }
+
+  .dir-tabs { display: inline-flex; padding: 4px; border-radius: 14px; background: #131722; border: 1px solid var(--line); gap: 4px; }
+  .dir-tab {
+    all: unset; cursor: pointer; padding: 9px 15px; border-radius: 10px; font-size: 12.5px; color: var(--muted);
+    display: flex; flex-direction: column; gap: 2px; transition: .18s;
+  }
+  .dir-tab:hover { color: #fff; background: rgba(255,255,255,.05); }
+  .dir-tab.on { background: linear-gradient(135deg, rgba(104,165,255,.24), rgba(182,152,255,.20)); color: #fff; box-shadow: inset 0 1px 0 rgba(255,255,255,.2); }
+  .dir-tab strong { font-size: 12.5px; }
+  .dir-tab small { font-size: 10.5px; opacity: .72; }
+
+  .brief {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+    padding: 11px 16px; border-radius: 13px; margin-bottom: 14px;
+    background: rgba(255,255,255,.035); border: 1px solid var(--line); font-size: 12.5px; color: #d3dbee;
+  }
+  .brief p { margin: 0; line-height: 1.6; flex: 1; min-width: 280px; }
+  .btn {
+    all: unset; cursor: pointer; padding: 7px 12px; border-radius: 9px; font-size: 12px;
+    background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.12); color: #eef2fa; white-space: nowrap; transition: .15s;
+  }
+  .btn:hover { background: rgba(255,255,255,.15); }
+  .btn.pri { background: linear-gradient(135deg,#4f87ec,#7270eb); border-color: rgba(255,255,255,.22); font-weight: 550; }
+
+  /* 桌面舞台 */
+  .stage-shell { overflow-x: auto; border-radius: 22px; border: 1px solid rgba(255,255,255,.11); box-shadow: 0 28px 76px rgba(0,0,0,.55); }
+  .stage {
+    position: relative; width: 1180px; height: 670px; margin: 0 auto; overflow: hidden; border-radius: 21px; user-select: none;
+    background:
+      radial-gradient(ellipse at 16% 14%, rgba(154,205,235,.48), transparent 48%),
+      radial-gradient(ellipse at 86% 22%, rgba(152,124,220,.44), transparent 46%),
+      radial-gradient(ellipse at 70% 88%, rgba(74,168,166,.42), transparent 50%),
+      linear-gradient(135deg, #273950 0%, #1d293d 52%, #141c2b 100%);
+  }
+
+  /* 模拟桌面窗口 */
+  .win { position: absolute; border-radius: 12px; overflow: hidden; border: 1px solid rgba(8,14,26,.34); box-shadow: 0 12px 30px rgba(4,9,18,.28); }
+  .wbar { height: 28px; display: flex; align-items: center; gap: 7px; padding: 0 12px; font-size: 11px; }
+  .wbar i { width: 8px; height: 8px; border-radius: 50%; background: #c2c8d4; margin-left: auto; } .wbar i + i { margin-left: 0; }
+  .browser { left: 36px; top: 70px; width: 634px; height: 540px; background: #fafaf8; color: #1b1e24; }
+  .browser .wbar { background: #e8ecf2; color: #5b6475; }
+  .paper { padding: 20px 30px; font-family: Georgia, serif; }
+  .paper h3 { margin: 0 0 6px; font-size: 20px; }
+  .paper .au { font: 12px "Segoe UI", sans-serif; color: #6c7382; margin-bottom: 13px; }
+  .paper p { margin: 0 0 11px; font-size: 13.8px; line-height: 1.64; }
+  .fig { display: flex; align-items: flex-end; gap: 22px; height: 86px; padding: 10px 22px 0; border-bottom: 1px solid #999; margin: 10px 26px 6px; }
+  .fig span { flex: 1; display: flex; align-items: flex-end; gap: 4px; height: 100%; }
+  .fig b { flex: 1; background: #6b88b8; border-radius: 2px 2px 0 0; } .fig b + b { background: #d0a45e; }
+  .capn { font: 11.5px "Segoe UI", sans-serif; color: #5e6472; text-align: center; }
+
+  .term { left: 696px; top: 70px; width: 448px; height: 268px; background: #131820; color: #c7cedb; }
+  .term .wbar { background: #1e2430; color: #8c96a8; } .term .wbar i { background: #4a5364; }
+  .term pre { margin: 0; padding: 12px 15px; font: 11.5px/1.64 "Cascadia Code", Consolas, monospace; white-space: pre-wrap; }
+  .term .e { color: #ff8d85; } .term .d { color: #6e788a; }
+
+  .chat { left: 696px; top: 354px; width: 448px; height: 256px; background: #edf1f6; color: #1b1e24; }
+  .chat .wbar { background: #dfe5ee; color: #5b6475; }
+  .msgs { padding: 12px 14px; display: flex; flex-direction: column; gap: 7px; align-items: flex-start; }
+  .msgs span { background: #fff; padding: 7px 11px; border-radius: 12px 12px 12px 3px; font-size: 12.5px; line-height: 1.5; }
+  .chatin { position: absolute; left: 12px; right: 12px; bottom: 12px; min-height: 36px; border-radius: 11px; background: #fff; border: 1.5px solid #5b9bff; padding: 7px 12px; font-size: 12.5px; line-height: 1.5; }
+  .chatin .ph { color: #96a0b2; } #chatText:not(:empty) ~ .ph { display: none; }
+  .taskbar { position: absolute; left: 0; right: 0; bottom: 0; height: 36px; background: rgba(14,19,28,.75); backdrop-filter: blur(18px); display: flex; align-items: center; justify-content: center; gap: 14px; }
+  .taskbar i { width: 19px; height: 19px; border-radius: 6px; background: #7aa7d6; }
+  .taskbar i:nth-child(2){ background: #a89be0; } .taskbar i:nth-child(3){ background: #72bfa9; } .taskbar i:nth-child(4){ background: #dfaa89; }
+
+  /* 液态玻璃基础 */
+  .glass {
+    background: var(--glass); backdrop-filter: blur(32px) saturate(180%); -webkit-backdrop-filter: blur(32px) saturate(180%);
+    border: 1px solid var(--glass-edge);
+    box-shadow: 0 20px 52px rgba(0,0,0,.44), inset 0 1px 0 var(--glass-hi);
+  }
+  .edge-glow { position: absolute; inset: 0; z-index: 25; pointer-events: none; opacity: 0; transition: opacity .3s; }
+  .stage.glow-on .edge-glow { opacity: 1; }
+  .edge-glow::before { content:''; position:absolute; inset:-4px; border-radius:22px; box-shadow: inset 0 0 40px 8px rgba(104,165,255,.55), inset 0 0 84px 10px rgba(182,152,255,.32); }
+
+  /* 灵动岛容器 */
+  .island-wrap { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); z-index: 35; display: flex; align-items: flex-start; }
+  .island {
+    position: relative; width: 232px; height: 36px; border-radius: 19px; overflow: hidden;
+    transition: width .42s cubic-bezier(.22,1.15,.36,1), height .42s cubic-bezier(.22,1.1,.36,1), border-radius .36s;
+  }
+  .stage.paged .island { width: 736px; height: 344px; border-radius: 26px; }
+  .pill {
+    all: unset; box-sizing: border-box; cursor: pointer; width: 100%; height: 36px; padding: 0 15px;
+    display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: #f1f4fa;
+  }
+  .stage.paged .pill { display: none; }
+
+  .right-agent {
+    all: unset; box-sizing: border-box; cursor: pointer; position: absolute; left: calc(100% + 9px); top: 0;
+    width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 700; color: #fff;
+  }
+  .right-agent svg { position: absolute; inset: 2px; width: 32px; height: 32px; transform: rotate(-90deg); }
+  .right-agent circle { fill: none; stroke-width: 2.3; }
+  .right-agent .tr { stroke: rgba(255,255,255,.14); }
+  .right-agent .pr { stroke: var(--warn); stroke-dasharray: 80; stroke-dashoffset: 38; stroke-linecap: round; }
+
+  .island-inner {
+    display: none; position: absolute; inset: 0; padding: 13px 18px 15px; flex-direction: column; color: #f2f5fb;
+  }
+  .stage.paged .island-inner { display: flex; }
+
+  .shell-hd { display: flex; align-items: center; justify-content: space-between; height: 28px; margin-bottom: 10px; flex: none; }
+  .shell-hd .tag { font-size: 11.5px; font-weight: 600; color: rgba(255,255,255,.78); display: flex; align-items: center; gap: 7px; }
+  .shell-hd .tag i { width: 8px; height: 8px; border-radius: 50%; background: var(--a); }
+  .shell-hd .xbtn { all: unset; cursor: pointer; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: var(--card); color: rgba(255,255,255,.7); }
+  .shell-hd .xbtn:hover { background: var(--card3); color: #fff; }
+
+  .view { display: none; flex: 1; min-height: 0; }
+  .stage.mode-1 #view1 { display: flex; flex-direction: column; gap: 10px; }
+  .stage.mode-2 #view2 { display: grid; grid-template-columns: 1.28fr 1fr; gap: 13px; }
+  .stage.mode-3 #view3 { display: grid; grid-template-columns: 236px minmax(0,1fr); gap: 14px; }
+
+  /* ======== 形态 1：全能快手发射台（Raycast + Control Center）======== */
+  .omni-box {
+    display: flex; align-items: center; gap: 8px; padding: 7px 9px 7px 13px; border-radius: 14px;
+    background: var(--card2); border: 1px solid rgba(255,255,255,.15); flex: none;
+  }
+  .omni-box input { all: unset; flex: 1; font-size: 13.5px; color: #fff; cursor: text; }
+  .omni-box input::placeholder { color: rgba(255,255,255,.45); }
+  .ctx-chip { font-size: 11px; padding: 3px 8px; border-radius: 999px; background: rgba(104,165,255,.2); color: #d6e7ff; white-space: nowrap; }
+  .tile-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; flex: 1; }
+  .cap-tile {
+    all: unset; box-sizing: border-box; cursor: pointer; padding: 12px 13px; border-radius: 16px;
+    background: var(--card); border: 1px solid rgba(255,255,255,.10);
+    display: flex; flex-direction: column; justify-content: space-between; transition: .18s;
+  }
+  .cap-tile:hover { background: var(--card2); border-color: rgba(104,165,255,.45); transform: translateY(-2px); }
+  .cap-tile .t-top { display: flex; align-items: center; justify-content: space-between; }
+  .cap-tile .t-ico { width: 30px; height: 30px; border-radius: 10px; display: grid; place-items: center; font-size: 15px; background: rgba(255,255,255,.09); }
+  .cap-tile .t-key { font: 10.5px Consolas, monospace; color: rgba(255,255,255,.45); }
+  .cap-tile strong { font-size: 13px; color: #fff; margin-top: 6px; display: block; }
+  .cap-tile small { font-size: 11px; color: rgba(230,236,250,.6); line-height: 1.45; }
+  .foot-strip {
+    display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: rgba(255,255,255,.62);
+    padding: 6px 10px; border-radius: 10px; background: rgba(255,255,255,.04); flex: none;
+  }
+
+  /* ======== 形态 2：场景管家大脑（Highlight AI + 全局联动）======== */
+  .col-box { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+  .col-title { font-size: 11.5px; color: rgba(255,255,255,.58); display: flex; justify-content: space-between; align-items: center; }
+  .ctx-cards { display: flex; flex-direction: column; gap: 8px; overflow: auto; flex: 1; }
+  .ctx-card {
+    padding: 10px 12px; border-radius: 14px; background: var(--card); border: 1px solid rgba(255,255,255,.10);
+    display: flex; flex-direction: column; gap: 7px;
+  }
+  .ctx-card.hot { background: linear-gradient(105deg, rgba(244,186,84,.16), var(--card)); border-color: rgba(244,186,84,.36); }
+  .ctx-card-hd { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 600; }
+  .ctx-card-hd em { font-style: normal; font-size: 10.5px; padding: 2px 7px; border-radius: 999px; background: rgba(255,255,255,.1); color: rgba(255,255,255,.78); }
+  .ctx-card p { margin: 0; font-size: 11.5px; color: rgba(235,240,252,.72); line-height: 1.45; }
+  .ctx-acts { display: flex; gap: 6px; flex-wrap: wrap; }
+  .mini-btn {
+    all: unset; cursor: pointer; padding: 4px 10px; border-radius: 8px; font-size: 11px;
+    background: var(--card2); color: #eef3fc; border: 1px solid rgba(255,255,255,.1); transition: .15s;
+  }
+  .mini-btn:hover { background: var(--card3); }
+  .mini-btn.pri { background: rgba(104,165,255,.28); border-color: rgba(104,165,255,.5); color: #fff; font-weight: 550; }
+
+  .pc-ctrl {
+    padding: 11px 12px; border-radius: 14px; background: var(--card); border: 1px solid rgba(255,255,255,.10);
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .pc-ctrl input {
+    all: unset; padding: 7px 10px; border-radius: 9px; background: rgba(0,0,0,.28); border: 1px solid rgba(255,255,255,.12);
+    font-size: 12px; color: #fff; cursor: text;
+  }
+  .macro-list { display: flex; flex-direction: column; gap: 5px; }
+  .macro-btn {
+    all: unset; cursor: pointer; padding: 6px 9px; border-radius: 9px; font-size: 11.5px; color: #dce4f4;
+    background: rgba(255,255,255,.05); border: 1px solid transparent; transition: .15s;
+  }
+  .macro-btn:hover { background: rgba(104,165,255,.18); border-color: rgba(104,165,255,.35); color: #fff; }
+  .mem-box {
+    padding: 10px 12px; border-radius: 14px; background: var(--card); border: 1px solid rgba(255,255,255,.10);
+    display: flex; flex-direction: column; gap: 7px; margin-top: auto;
+  }
+  .mem-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+  .mem-tag { font-size: 11px; padding: 3px 8px; border-radius: 999px; background: rgba(82,222,198,.14); border: 1px solid rgba(82,222,198,.3); color: #c7f7ee; }
+
+  /* ======== 形态 3：有声伙伴时间线（Dot + BreezeBlue 角色）======== */
+  .comp-left {
+    border-radius: 18px; padding: 13px; display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+    background: linear-gradient(160deg, color-mix(in srgb, var(--who) 20%, rgba(255,255,255,.04)), rgba(255,255,255,.03));
+    border: 1px solid rgba(255,255,255,.10);
+  }
+  .comp-left canvas { width: 108px; height: 108px; cursor: pointer; display: block; }
+  .role-bar { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; width: 100%; }
+  .role-b {
+    all: unset; cursor: pointer; text-align: center; padding: 5px 0; border-radius: 8px; font-size: 11px;
+    color: rgba(255,255,255,.65); background: rgba(255,255,255,.06);
+  }
+  .role-b.on { background: color-mix(in srgb, var(--who) 34%, rgba(255,255,255,.12)); color: #fff; font-weight: 600; }
+  .banter-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; width: 100%; }
+
+  .comp-right { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+  .timeline {
+    flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 7px; padding-right: 4px;
+    scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.15) transparent;
+  }
+  .tl-item {
+    padding: 8px 11px; border-radius: 12px; background: var(--card); border: 1px solid rgba(255,255,255,.08);
+    font-size: 12px; line-height: 1.5;
+  }
+  .tl-item.me { align-self: flex-end; background: rgba(104,165,255,.22); border-color: rgba(104,165,255,.35); max-width: 85%; }
+  .tl-item.bot { border-left: 3px solid var(--who); }
+  .tl-item small { display: block; font-size: 10.5px; color: rgba(255,255,255,.48); margin-top: 2px; }
+  .comp-input-row {
+    display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 12px;
+    background: var(--card2); border: 1px solid rgba(255,255,255,.12); flex: none;
+  }
+  .comp-input-row input { all: unset; flex: 1; font-size: 12.5px; color: #fff; cursor: text; padding: 0 4px; }
+
+  /* 桌面真实联动效果层 */
+  .in-place {
+    position: absolute; display: none; z-index: 32; border-radius: 10px; padding: 10px 14px;
+    background: rgba(250,250,248,.97); color: #191d24; font-size: 13.5px; line-height: 1.62;
+    border: 1.5px solid #5b9bff; box-shadow: 0 14px 36px rgba(0,0,0,.24); animation: pop .2s ease-out;
+  }
+  .watch-badge {
+    position: absolute; display: none; z-index: 30; border: 1.5px dashed var(--c); border-radius: 8px; pointer-events: none;
+  }
+  .watch-badge span { position: absolute; right: 0; top: -22px; background: rgba(14,18,26,.92); color: var(--c); font-size: 11px; padding: 2px 8px; border-radius: 6px; }
+  .toast {
+    position: absolute; left: 50%; bottom: 48px; transform: translateX(-50%); z-index: 40;
+    display: none; align-items: center; gap: 10px; padding: 9px 16px; border-radius: 999px; font-size: 12.5px; color: #fff;
+  }
+  .toast.show { display: flex; animation: pop .2s ease-out; }
+  .toast b { color: var(--who); }
+  @keyframes pop { from { opacity: 0; transform: translateY(-6px) scale(.97); } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <div class="brand">
+      <div class="brand-mark">G</div>
+      <div>
+        <h1>Glint 小助手 · 三种完全不同的产品形态</h1>
+        <span>不是微调样式，而是三种截然不同的“打开后能干什么”的界面架构</span>
+      </div>
+    </div>
+    <div class="dir-tabs" id="dirTabs">
+      <button class="dir-tab on" data-mode="1"><strong>方向 1 · 全能快手发射台</strong><small>6 枚能力磁贴 + 全能输入</small></button>
+      <button class="dir-tab" data-mode="2"><strong>方向 2 · 场景管家大脑</strong><small>实时建议卡片 + 控电脑 + 记忆</small></button>
+      <button class="dir-tab" data-mode="3"><strong>方向 3 · 有声伙伴时间线</strong><small>活体角色 + 对话动态 + 轻工具</small></button>
+    </div>
+  </div>
+
+  <div class="brief">
+    <p id="modeDesc"></p>
+    <div style="display:flex;gap:8px">
+      <button class="btn" id="toggleIsland">展开 / 收起岛</button>
+      <button class="btn pri" id="resetStage">复位桌面效果</button>
+    </div>
+  </div>
+
+  <div class="stage-shell">
+    <div class="stage mode-1 paged" id="stage">
+      <!-- 模拟桌面 -->
+      <div class="win browser">
+        <div class="wbar">arxiv.org/abs/2611.04218<i></i><i></i><i></i></div>
+        <div class="paper">
+          <h3>Sparse Routing for Long-Context Retrieval</h3>
+          <div class="au">L. Ortega, M. Tanaka, R. Whitfield · preprint</div>
+          <p id="p1">Retrieval over long documents is usually limited by how much context a model can read at once. We study a routing step that picks a small set of passages before any generation happens.</p>
+          <p id="p2">Our method scores each passage with a lightweight encoder and keeps only the top few, which cuts the reading cost by 71% while losing less than one point of answer accuracy.</p>
+          <div id="figbox">
+            <div class="fig"><span><b style="height:92%"></b><b style="height:30%"></b></span><span><b style="height:78%"></b><b style="height:26%"></b></span><span><b style="height:85%"></b><b style="height:22%"></b></span></div>
+            <div class="capn">Figure 2. Reading cost before and after routing.</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="win term">
+        <div class="wbar">PowerShell — papers<i></i><i></i><i></i></div>
+        <pre><span class="d">PS D:\papers&gt; python eval.py</span>
+<span class="e" id="err">Traceback (most recent call last):
+  File "eval.py", line 12, in &lt;module&gt;
+ModuleNotFoundError: No module named 'faiss'</span>
+
+<span class="d">PS D:\papers&gt; python train.py --cfg sparse.yaml</span>
+<span id="prog">epoch 7/10 · loss 0.342 · [██████████████░░░░░░] 70%</span></pre>
+      </div>
+
+      <div class="win chat">
+        <div class="wbar">Mara Lindqvist — 聊天<i></i><i></i><i></i></div>
+        <div class="msgs">
+          <span>Hi! Could you send me the Section 3 draft by Friday?</span>
+          <span>The reviewers also want the ablation table.</span>
+        </div>
+        <div class="chatin"><span id="chatText"></span><span class="ph">聊天输入框（点「语音直填」或「帮我回」看文字直接落进来）</span></div>
+      </div>
+      <div class="taskbar"><i></i><i></i><i></i><i></i></div>
+      <div class="edge-glow"></div>
+
+      <!-- 桌面联动效果 -->
+      <div class="in-place" id="inPlace"></div>
+      <div class="watch-badge" id="watchBadge"><span>盯屏中 · 训练完成即提醒</span></div>
+      <div class="toast glass" id="toast"><b id="tWho"></b><span id="tMsg"></span></div>
+
+      <!-- 灵动岛 -->
+      <div class="island-wrap">
+        <div class="island glass">
+          <button class="pill" id="pill"><span>18:34 · 耳机已连</span><span style="opacity:.7">CPU 88% · 鼠标 8%</span></button>
+          <div class="island-inner">
+            <div class="shell-hd">
+              <span class="tag"><i></i><span id="shellTitle">小助手 · 全能快手发射台</span></span>
+              <button class="xbtn" id="closeBtn">✕</button>
+            </div>
+
+            <!-- 方向 1：全能快手发射台 -->
+            <div class="view" id="view1">
+              <div class="omni-box">
+                <span class="ctx-chip">论文 + 终端</span>
+                <input id="omniInput" placeholder="输入问题、设提醒（如「10分钟后叫我」），或点下方能力磁贴直接用…">
+                <button class="mini-btn pri" id="omniVoice">语音口述</button>
+                <button class="mini-btn" id="omniGo">执行 ↵</button>
+              </div>
+              <div class="tile-grid">
+                <button class="cap-tile" data-act="translate"><div class="t-top"><span class="t-ico">译</span><span class="t-key">双击 Alt+A</span></div><div><strong>框选原位翻译</strong><small>英文段落直接原地盖上译文，支持对照原文</small></div></button>
+                <button class="cap-tile" data-act="dictate"><div class="t-top"><span class="t-ico">麦</span><span class="t-key">长按 Alt+A</span></div><div><strong>语音直填光标</strong><small>说中文自动润色成英文，直接写进聊天输入框</small></div></button>
+                <button class="cap-tile" data-act="watch"><div class="t-top"><span class="t-ico">盯</span><span class="t-key">视觉盯屏</span></div><div><strong>盯着终端进度</strong><small>锁定 train.py 区域，跑完或报错语音叫你</small></div></button>
+                <button class="cap-tile" data-act="chart"><div class="t-top"><span class="t-ico">图</span><span class="t-key">OCR / 读图</span></div><div><strong>解读图表与公式</strong><small>读取 Figure 2 柱状图结论并提取表格数据</small></div></button>
+                <button class="cap-tile" data-act="reply"><div class="t-top"><span class="t-ico">回</span><span class="t-key">智能代拟</span></div><div><strong>帮我回 Mara</strong><small>读取聊天记录，一键生成得体英文回复填入</small></div></button>
+                <button class="cap-tile" data-act="agent"><div class="t-top"><span class="t-ico">派</span><span class="t-key">Tab 递交</span></div><div><strong>递给 Agent 修报错</strong><small>打包 faiss 报错交给右侧 Codex，不二次规划</small></div></button>
+              </div>
+              <div class="foot-strip">
+                <span id="v1Status">就绪 · 6 项桌面能力点一下即可在下方真实桌面看到效果</span>
+                <span>角色语音：损友（BreezeBlue）</span>
+              </div>
+            </div>
+
+            <!-- 方向 2：场景管家大脑 -->
+            <div class="view" id="view2">
+              <div class="col-box">
+                <div class="col-title"><span>此刻察觉到的 3 件事（随你切窗口实时变化）</span><span style="color:var(--c)">自动感知中</span></div>
+                <div class="ctx-cards">
+                  <div class="ctx-card">
+                    <div class="ctx-card-hd"><span>正在看英文论文 · Sparse Routing</span><em>浏览器</em></div>
+                    <p>检测到摘要与 Figure 2 对比图，可直接原位翻译或提取实验数据。</p>
+                    <div class="ctx-acts">
+                      <button class="mini-btn pri" data-act="translate">原位翻译这段</button>
+                      <button class="mini-btn" data-act="chart">解读图 2</button>
+                    </div>
+                  </div>
+                  <div class="ctx-card hot">
+                    <div class="ctx-card-hd"><span>终端报错 · 缺少 faiss 模块</span><em>PowerShell</em></div>
+                    <p>eval.py 第 12 行失败，同时下方 train.py 已跑到 70%。</p>
+                    <div class="ctx-acts">
+                      <button class="mini-btn pri" data-act="agent">打包递给 Codex 修</button>
+                      <button class="mini-btn" data-act="watch">顺便盯着训练跑完</button>
+                    </div>
+                  </div>
+                  <div class="ctx-card">
+                    <div class="ctx-card-hd"><span>Glint 系统联动提醒</span><em>监控 / 中转站</em></div>
+                    <p>CPU 88%（python.exe）· 鼠标电量 8% · 手机刚传来 survey-2026.pdf。</p>
+                    <div class="ctx-acts">
+                      <button class="mini-btn" data-act="sysquiet">切静音专注 25m</button>
+                      <button class="mini-btn" data-act="reply">先回 Mara 消息</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="col-box">
+                <div class="col-title"><span>一句话指挥整台电脑（联动 Glint 全部模块）</span></div>
+                <div class="pc-ctrl">
+                  <input id="butlerInput" placeholder="例如：把音量调到 30%、开启专注并盯着训练…">
+                  <div class="macro-list">
+                    <button class="macro-btn" data-act="macro1">⚡ 调低音量 30% + 专注 25 分钟 + 盯着 train.py</button>
+                    <button class="macro-btn" data-act="reply">💬 帮我用简洁英文回复 Mara 周五给初稿</button>
+                    <button class="macro-btn" data-act="agent">🤖 把 faiss 报错交给 Codex，我在终端看</button>
+                  </div>
+                </div>
+                <div class="mem-box">
+                  <div class="col-title"><span>管家记得你的习惯（本机可编辑）</span><button class="mini-btn" id="addMemBtn">＋ 记一条</button></div>
+                  <div class="mem-tags" id="memTags">
+                    <span class="mem-tag">回答用简洁中文</span>
+                    <span class="mem-tag">当前项目：Glint</span>
+                    <span class="mem-tag">开会时只攒着不出声</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 方向 3：有声伙伴时间线 -->
+            <div class="view" id="view3">
+              <div class="comp-left">
+                <div class="role-bar" id="roleBar"></div>
+                <canvas id="beingCanvas" width="216" height="216" title="戳我一下 · 眼睛会跟着鼠标转"></canvas>
+                <div style="text-align:center">
+                  <div style="font-size:13px;font-weight:600" id="compName">损友 · 叶修2</div>
+                  <div style="font-size:11px;color:rgba(255,255,255,.55);margin-top:2px" id="compMood">精神不错 · 随时接话</div>
+                </div>
+                <div class="banter-grid">
+                  <button class="mini-btn" data-chat="今天好累">我好累</button>
+                  <button class="mini-btn" data-chat="夸我一句">夸我一句</button>
+                  <button class="mini-btn" data-chat="帮我选：外卖还是食堂">帮我选</button>
+                  <button class="mini-btn pri" data-act="sysquiet">专注 25m</button>
+                </div>
+              </div>
+
+              <div class="comp-right">
+                <div class="col-title"><span>今天的陪伴动态与对话（有声 · 顺手帮你干活）</span><span style="color:var(--who)">BreezeBlue 真实配音</span></div>
+                <div class="timeline" id="timeline">
+                  <div class="tl-item bot">手机那边扔过来个 survey-2026.pdf，我先放进中转站了。<small>18:12 · 静默收件，没打断你</small></div>
+                  <div class="tl-item bot">鼠标电量只剩 8% 了，别一会儿写着写着动不了。<small>18:28 · 来自 Glint 蓝牙监控</small></div>
+                  <div class="tl-item bot">在呢。要翻译论文、盯训练还是随便聊两句，直接说就行。<small>18:34 · 损友</small></div>
+                </div>
+                <div class="comp-input-row">
+                  <input id="compInput" placeholder="跟它说一句，或让它顺手干点活…">
+                  <button class="mini-btn" data-act="translate" title="翻译论文">译</button>
+                  <button class="mini-btn" data-act="watch" title="盯终端进度">盯</button>
+                  <button class="mini-btn" data-act="dictate" title="语音直填">麦</button>
+                  <button class="mini-btn pri" id="compSend">发</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <button class="right-agent glass" id="rightAgent" title="右侧独立 Agent 水滴 · Codex 运行中">
+          <svg viewBox="0 0 32 32"><circle class="tr" cx="16" cy="16" r="13"/><circle class="pr" cx="16" cy="16" r="13"/></svg>C
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="./assistant-summon-v4-voice/clips.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const stage = $('stage'), CLIPS = window.VOICE_CLIPS || {}, VDIR = './assistant-summon-v4-voice/';
+
+const MODES = {
+  1: { title:'小助手 · 全能快手发射台', desc:'<b>形态 1 · 全能快手发射台（像 Raycast + 控制中心）</b>：打开一眼就是 6 枚具体能力磁贴 + 顶部全能输入/语音框。不玩虚的，每个磁贴点一下立刻在下方真实桌面执行（原位翻译、语音直填光标、盯进度、读图、代回消息、递交 Agent）。' },
+  2: { title:'小助手 · 场景管家大脑', desc:'<b>形态 2 · 场景管家大脑（像 Highlight AI + 电脑大脑）</b>：不是固定功能菜单，而是左侧根据你正在看的论文、终端报错、高 CPU 和蓝牙低电量<b>实时生成「此刻建议卡片」</b>，右侧支持一句话同时调度 Glint 多个模块 + 可编辑个人记忆。' },
+  3: { title:'小助手 · 有声伙伴时间线', desc:'<b>形态 3 · 有声伙伴时间线（像 Dot + BreezeBlue 角色）</b>：左侧是会看你鼠标、能戳、有 4 种真实 BreezeBlue 音色的活体伙伴，右侧是把「对话 + 今日岛内动态 + 顺手干活」融在一起的时间线，有温度也能办事。' }
+};
+
+const ROLES = {
+  sun:  { name:'损友', voice:'叶修2', color:'#F0B54A', color2:'#ff7d5e', spk:'voc_dsyduhqjvpad', tired:'累就歇会儿，活儿又跑不了。', praise:'行吧，今天确实还不错。', pick:'头一个，别纠结了。', done:'行了，搞定了。', focus:'行，我闭嘴，到点叫你。', poke:'干嘛？' },
+  da:   { name:'搭子', voice:'大肥鱼（机灵版）', color:'#FF8A7A', color2:'#ffba7a', spk:'voc_u3nxkd5578wc', tired:'辛苦啦，歇五分钟吧！', praise:'你今天真的超厉害！', pick:'选第一个！直觉最准！', done:'做完啦！', focus:'好，我不吵你，到点叫你！', poke:'在呢！' },
+  guan: { name:'管家', voice:'墨香少女', color:'#8FA8D8', color2:'#67d8c4', spk:'voc_7jsxftc2rm3n', tired:'建议休息十分钟。', praise:'做得很好。', pick:'建议选前者。', done:'已办妥。', focus:'专注开始，期间不打扰。', poke:'请讲。' },
+  mao:  { name:'猫',   voice:'大肥鱼（迷糊版）', color:'#B294FF', color2:'#7aa8ff', spk:'voc_8yud7hz7c9q2', tired:'那就睡。', praise:'还行吧。', pick:'第一个。', done:'嗯，好了。', focus:'那我睡会儿。', poke:'嗯？' }
+};
+
+const S = { mode: 1, role: 'sun', audio: null, toastT: null, squash: 0, squashV: 0, mouse: { x: 480, y: 240 }, gaze: { x: 0, y: 0 }, blink: 0, nextBlink: performance.now() + 2500 };
+const me = () => ROLES[S.role];
+const rel = el => { const a = stage.getBoundingClientRect(), b = el.getBoundingClientRect(); return { x:b.left-a.left, y:b.top-a.top, w:b.width, h:b.height }; };
+const nowHM = () => new Date().toLocaleTimeString('zh-CN', { hour:'2-digit', minute:'2-digit', hour12:false });
+
+function speak(line, detail) {
+  if (S.audio) { S.audio.pause(); S.audio = null; }
+  if (window.speechSynthesis) window.speechSynthesis.cancel();
+  $('tWho').textContent = line; $('tMsg').textContent = detail || '';
+  $('toast').classList.add('show');
+  clearTimeout(S.toastT); S.toastT = setTimeout(() => $('toast').classList.remove('show'), 4600);
+  const clip = CLIPS[me().spk + '|' + line];
+  if (clip) { const a = S.audio = new Audio(VDIR + clip.f); a.play().catch(()=>{}); }
+  else if (window.speechSynthesis) { const u = new SpeechSynthesisUtterance(line); u.lang = 'zh-CN'; window.speechSynthesis.speak(u); }
+}
+
+function pushTimeline(who, text, meta) {
+  const tl = $('timeline');
+  const d = document.createElement('div');
+  d.className = 'tl-item ' + who;
+  d.innerHTML = `${text}<small>${nowHM()} · ${meta}</small>`;
+  tl.appendChild(d); tl.scrollTop = tl.scrollHeight;
+}
+
+function typeChat(txt) {
+  const el = $('chatText'); el.textContent = '';
+  let i = 0; const t = setInterval(() => { i += 3; el.textContent = txt.slice(0, i); if (i >= txt.length) clearInterval(t); }, 14);
+}
+
+function runAction(act) {
+  stage.classList.add('glow-on');
+  setTimeout(() => stage.classList.remove('glow-on'), 900);
+  if (act === 'translate') {
+    const r = rel($('p2')); const ip = $('inPlace');
+    ip.textContent = '我们的方法使用轻量编码器给每个段落打分，只保留得分最高的少数段落，使阅读成本降低 71%，而回答准确率损失不到 1 个百分点。（点此处收起）';
+    Object.assign(ip.style, { display:'block', left:r.x+'px', top:r.y+'px', width:r.w+'px' });
+    $('v1Status').textContent = '已完成原位翻译（点击论文上的译文可恢复原文）';
+    speak(me().done, '论文摘要已原位覆盖译文');
+    pushTimeline('bot', '帮你把论文那段原位翻好了，点译文就能切回原文。', '顺手翻译');
+  } else if (act === 'dictate' || act === 'reply') {
+    const msg = "Sure — I'll send the Section 3 draft and the ablation table by Friday.";
+    typeChat(msg);
+    $('v1Status').textContent = '已自动润色英文并直接填入右下角聊天输入框（只填不发）';
+    speak(me().done, '英文回复已填入聊天光标处');
+    pushTimeline('bot', '帮你想好回复并填进 Mara 的输入框了，你确认完直接回车发就行。', '语音直填 / 代拟');
+  } else if (act === 'watch') {
+    const r = rel($('prog')); const wb = $('watchBadge');
+    Object.assign(wb.style, { display:'block', left:(r.x-6)+'px', top:(r.y-4)+'px', width:(r.w+12)+'px', height:(r.h+8)+'px' });
+    $('v1Status').textContent = '正在盯着终端 train.py（70% → 100% 跑完自动播报）';
+    speak('行，交给我。', '已锁定终端训练进度条，跑完立刻叫你');
+    pushTimeline('bot', '盯上 train.py 的进度条了，跑完或者报错我立刻喊你。', '视觉盯屏');
+    setTimeout(() => { $('prog').textContent = 'done · 10/10 epochs · loss 0.289 · saved ckpt/final.pt [████████████████████] 100%'; wb.style.display = 'none'; speak(me().done, '终端训练已跑完（loss 0.289）'); }, 2400);
+  } else if (act === 'chart') {
+    const r = rel($('figbox')); const ip = $('inPlace');
+    ip.textContent = '📊 Figure 2 读图结论：三组基准使用稀疏路由后，阅读成本均下降至原来的约 1/3（第三组降幅最大 85 → 22）。表格数据已复制到剪贴板。';
+    Object.assign(ip.style, { display:'block', left:r.x+'px', top:r.y+'px', width:r.w+'px' });
+    speak(me().done, 'Figure 2 结论与表格数据已提取');
+    pushTimeline('bot', '看了眼 Figure 2：三组阅读开销都降到约三分之一，数据顺手帮你拷进剪贴板了。', '读图提取');
+  } else if (act === 'agent') {
+    $('v1Status').textContent = '已打包 eval.py 报错并递交右侧 Codex 水滴（不二次规划、不越权代批）';
+    speak('那边停着等你点头呢。', '报错上下文已递交右侧 Codex');
+    pushTimeline('bot', '把缺 faiss 的报错打包递给 Codex 了，进度看右边水滴球。', '递交 Agent');
+  } else if (act === 'sysquiet') {
+    speak(me().focus, '已开启 25 分钟专注免打扰，闲话先闭嘴');
+    pushTimeline('bot', me().focus, '专注 25 分钟已开启');
+  } else if (act === 'macro1') {
+    runAction('watch');
+    speak(me().focus, '已联动 Glint：音量降至 30% · 开启专注 25m · 盯着 train.py');
+  }
+}
+
+function setMode(m) {
+  S.mode = m;
+  stage.classList.remove('mode-1','mode-2','mode-3');
+  stage.classList.add('mode-' + m, 'paged');
+  $('shellTitle').textContent = MODES[m].title;
+  $('modeDesc').innerHTML = MODES[m].desc;
+  document.querySelectorAll('#dirTabs .dir-tab').forEach(b => b.classList.toggle('on', +b.dataset.mode === m));
+}
+
+function renderRoles() {
+  document.documentElement.style.setProperty('--who', me().color);
+  document.documentElement.style.setProperty('--who2', me().color2);
+  $('compName').textContent = `${me().name} · ${me().voice}`;
+  $('roleBar').innerHTML = Object.entries(ROLES).map(([k, r]) => `<button class="role-b ${k===S.role?'on':''}" data-role="${k}">${r.name}</button>`).join('');
+}
+
+function handleCompChat(txt) {
+  pushTimeline('me', txt, '你');
+  let ans = '听着呢，需要翻译、盯屏还是递给 Agent，直接点下面按钮就行。';
+  if (/累|困/.test(txt)) { ans = me().tired; $('compMood').textContent = '记得你累了 · 放轻提醒'; }
+  else if (/夸/.test(txt)) ans = me().praise;
+  else if (/选|还是/.test(txt)) ans = me().pick;
+  else if (/翻译/.test(txt)) { runAction('translate'); return; }
+  else if (/盯/.test(txt)) { runAction('watch'); return; }
+  S.squash = 0.7;
+  setTimeout(() => { pushTimeline('bot', ans, me().name); speak(ans, ''); }, 260);
+}
+
+/* 方向 3 左侧 Canvas 活体角色 */
+const ctx = $('beingCanvas').getContext('2d');
+function loop(now) {
+  S.squashV += (-S.squash * 170 - S.squashV * 13) * 0.016;
+  S.squash += S.squashV * 0.016;
+  if (now > S.nextBlink) { S.blink = 1; setTimeout(() => S.blink = 0, 120); S.nextBlink = now + 2300 + Math.random() * 4000; }
+  const tx = Math.max(-1, Math.min(1, (S.mouse.x - 360) / 280));
+  const ty = Math.max(-1, Math.min(1, (S.mouse.y - 165) / 220));
+  S.gaze.x += (tx - S.gaze.x) * 0.14; S.gaze.y += (ty - S.gaze.y) * 0.14;
+
+  ctx.clearRect(0, 0, 216, 216);
+  ctx.save(); ctx.translate(108, 108 + Math.sin(now * 0.0025) * 3);
+  ctx.scale(1 + S.squash * 0.2, 1 - S.squash * 0.17);
+  const r = 74;
+  ctx.beginPath();
+  for (let i = 0; i <= 44; i++) {
+    const a = (i / 44) * Math.PI * 2;
+    const rr = r + Math.sin(a * 3 + now * 0.0022) * 2.2 + Math.cos(a * 2 - now * 0.0018) * 1.6;
+    if (i === 0) ctx.moveTo(Math.cos(a) * rr, Math.sin(a) * rr); else ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
+  }
+  ctx.closePath();
+  const g = ctx.createRadialGradient(-24, -26, 8, 0, 0, 84);
+  g.addColorStop(0, '#ffffffcc'); g.addColorStop(0.28, me().color); g.addColorStop(1, me().color2);
+  ctx.fillStyle = g; ctx.fill();
+
+  const gx = S.gaze.x * 11, gy = S.gaze.y * 9, eh = S.blink ? 3 : 19;
+  ctx.fillStyle = '#151922';
+  [-15, 15].forEach(ex => { ctx.beginPath(); ctx.roundRect(ex + gx - 4.2, gy - eh / 2, 8.4, eh, 4.2); ctx.fill(); });
+  ctx.restore();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+/* 事件绑定 */
+stage.addEventListener('mousemove', e => { const r = stage.getBoundingClientRect(); S.mouse.x = e.clientX - r.left; S.mouse.y = e.clientY - r.top; });
+$('dirTabs').onclick = e => { const b = e.target.closest('[data-mode]'); if (b) setMode(+b.dataset.mode); };
+$('toggleIsland').onclick = $('pill').onclick = () => stage.classList.toggle('paged');
+$('closeBtn').onclick = () => stage.classList.remove('paged');
+$('inPlace').onclick = () => $('inPlace').style.display = 'none';
+$('resetStage').onclick = () => { $('inPlace').style.display = 'none'; $('watchBadge').style.display = 'none'; $('chatText').textContent = ''; $('prog').textContent = 'epoch 7/10 · loss 0.342 · [██████████████░░░░░░] 70%'; };
+$('beingCanvas').onclick = () => { S.squash = 0.85; speak(me().poke, '戳脸回应 · BreezeBlue 预录'); };
+$('roleBar').onclick = e => { const b = e.target.closest('[data-role]'); if (!b) return; S.role = b.dataset.role; renderRoles(); S.squash = 0.6; speak(me().poke, `已切换为 ${me().name}`); };
+
+document.addEventListener('click', e => {
+  const act = e.target.closest('[data-act]'); if (act) { runAction(act.dataset.act); return; }
+  const chat = e.target.closest('[data-chat]'); if (chat) { handleCompChat(chat.dataset.chat); return; }
+});
+
+$('omniVoice').onclick = () => runAction('dictate');
+$('omniGo').onclick = () => { const v = $('omniInput').value.trim(); if (!v) return; $('omniInput').value = ''; if (/翻|译/.test(v)) runAction('translate'); else if (/盯/.test(v)) runAction('watch'); else if (/修|报错/.test(v)) runAction('agent'); else speak(me().done, '已执行：' + v); };
+$('omniInput').addEventListener('keydown', e => { if (e.key === 'Enter') $('omniGo').click(); });
+$('butlerInput').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.value.trim()) { speak(me().done, '管家已调度执行：' + e.target.value.trim()); e.target.value = ''; } });
+$('addMemBtn').onclick = () => { const s = document.createElement('span'); s.className = 'mem-tag'; s.textContent = '晚上 11 点后静默'; $('memTags').appendChild(s); };
+$('compSend').onclick = () => { const v = $('compInput').value.trim(); if (!v) return; $('compInput').value = ''; handleCompChat(v); };
+$('compInput').addEventListener('keydown', e => { if (e.key === 'Enter') $('compSend').click(); });
+
+renderRoles();
+setMode(1);
+</script>
+</body>
+</html>
