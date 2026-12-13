@@ -78,7 +78,7 @@ fn dump_scene_at(name:&str,cfg:&GlintConfig,data:&AppSnapshot,ui:&UiViewState,w_
             height_dip: h_dip,
         });
     }
-    let mut state = IslandState::new(cfg.theme, cfg.expanded_refraction, cfg.music_page_enabled);
+    let mut state = IslandState::new(cfg.theme, cfg.expanded_refraction, false);
     state.set_visible_pages(&cfg.ordered_visible_pages());
     state.set_page_sizes(
         &cfg.page_sizes

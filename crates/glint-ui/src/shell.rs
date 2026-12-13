@@ -454,7 +454,6 @@ fn page_icon(page: PageKind) -> IconKind {
         PageKind::Usage => IconKind::Usage,
         PageKind::Agents => IconKind::Agents,
         PageKind::Assistant => IconKind::Assistant,
-        PageKind::Music => IconKind::Music,
     }
 }
 
@@ -904,10 +903,6 @@ pub fn hit_test_click_with_mods(
     }
 
     // Context-aware right toolbar buttons (exact BrimDeck MainWindow.xaml)
-    if state.current_page==PageKind::Music&&state.transition.is_none()&&state.expand_progress()>=0.98 {
-        let g=views::music::geometry(layout.body,config);
-        if g.source.contains(x,y)&&!data.audio.media.sources.is_empty(){return (UiAction::OpenMediaSources,None);}
-    }
     if layout.settings_btn.contains(x, y) {
         return (UiAction::OpenSettings, None);
     }
@@ -970,12 +965,6 @@ pub fn hit_test_click_with_mods(
             }
             PageKind::Agents => {
                 let act = views::agents::hit_test(layout.body, x, y, &data.agents, ui, config);
-                if act != UiAction::None {
-                    return (act, None);
-                }
-            }
-            PageKind::Music => {
-                let act = views::music::hit_test(layout.body, &data.audio, config, x, y);
                 if act != UiAction::None {
                     return (act, None);
                 }
@@ -1134,7 +1123,6 @@ pub fn draw_island_ui(
         let content_alpha = if morph_clip { 1.0 } else { exp_alpha };
 
         draw_toolbar(painter, &settled_layout, state, data, config, ui, &palette, content_alpha, time_sec, d2d);
-        if state.current_page==PageKind::Music&&state.transition.is_none(){views::music::draw_source(painter,settled_layout.body,&data.audio,config,&palette,content_alpha);}
 
         painter.push_clip(
             settled_layout.body.x - 4.0,
@@ -1621,9 +1609,6 @@ fn draw_page(
             config,
         ),
         PageKind::Assistant => views::assistant::draw(painter, area, palette, alpha),
-        PageKind::Music => {
-            views::music::draw_with_seek(painter, area, &data.audio, config, palette, alpha,ui.music_seek_seconds)
-        }
     }
 }
 
@@ -1761,7 +1746,6 @@ mod tests {
         assert!(compact_width_hint(&data, &cfg) > original);
         cfg.compact_show_music = false;
         assert_eq!(compact_width_hint(&data, &cfg), original);
-        assert!(!cfg.music_page_enabled);
     }
 
     #[test]

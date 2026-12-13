@@ -95,7 +95,7 @@ pub struct PageSizePref {
 }
 
 impl PageChoice {
-    /// Matches Screenshot 4 (`展开外观`): Controls, Monitor, Hub, Usage, Music (OFF), Agents, Assistant.
+    /// Default visible pages: Controls, Monitor, Hub, Usage, Agents, Assistant.
     pub fn default_list() -> Vec<Self> {
         vec![
             Self {
@@ -113,10 +113,6 @@ impl PageChoice {
             Self {
                 kind: PageKind::Usage,
                 visible: true,
-            },
-            Self {
-                kind: PageKind::Music,
-                visible: false,
             },
             Self {
                 kind: PageKind::Agents,
@@ -181,7 +177,6 @@ pub struct GlintConfig {
     pub ui_font: String,
     pub font_apply_settings: bool,
     pub expanded_refraction: bool,
-    pub music_page_enabled: bool,
     pub hover_to_expand: bool,
     pub expand_delay_ms: u32,
     pub collapse_delay_ms: u32,
@@ -313,7 +308,6 @@ impl Default for GlintConfig {
             ui_font: String::new(),
             font_apply_settings: false,
             expanded_refraction: true,
-            music_page_enabled: false,
             hover_to_expand: true,
             expand_delay_ms: 0,
             collapse_delay_ms: 0,
@@ -460,7 +454,6 @@ impl GlintConfig {
             3 => PageKind::Usage,
             4 => PageKind::Agents,
             5 => PageKind::Assistant,
-            6 => PageKind::Music,
             _ => PageKind::Controls,
         }
     }
@@ -469,13 +462,7 @@ impl GlintConfig {
         let mut out: Vec<PageKind> = self
             .page_choices
             .iter()
-            .filter(|c| {
-                if c.kind == PageKind::Music {
-                    self.music_page_enabled
-                } else {
-                    c.visible
-                }
-            })
+            .filter(|c| c.visible)
             .map(|c| c.kind)
             .collect();
         if out.is_empty() {
@@ -485,13 +472,9 @@ impl GlintConfig {
     }
 
     pub fn page_is_visible(&self, kind: PageKind) -> bool {
-        if kind == PageKind::Music {
-            self.music_page_enabled
-        } else {
-            self.page_choices
-                .iter()
-                .any(|c| c.kind == kind && c.visible)
-        }
+        self.page_choices
+            .iter()
+            .any(|c| c.kind == kind && c.visible)
     }
 
     /// A settings switch cannot leave the navigation with no reachable page.
@@ -499,9 +482,7 @@ impl GlintConfig {
         if !visible && self.page_is_visible(kind) && self.ordered_visible_pages().len() == 1 {
             return false;
         }
-        if kind == PageKind::Music {
-            self.sync_music_choice(visible);
-        } else if let Some(choice) = self.page_choices.iter_mut().find(|c| c.kind == kind) {
+        if let Some(choice) = self.page_choices.iter_mut().find(|c| c.kind == kind) {
             choice.visible = visible;
         }
         true
@@ -623,15 +604,6 @@ impl GlintConfig {
         self.normalize_profiles();
     }
 
-    pub fn sync_music_choice(&mut self, enabled: bool) {
-        self.music_page_enabled = enabled;
-        for c in &mut self.page_choices {
-            if c.kind == PageKind::Music {
-                c.visible = enabled;
-            }
-        }
-    }
-
     pub fn normalize_lists(&mut self) {
         let mut tiles = Vec::with_capacity(14);
         for c in &self.control_tiles {
@@ -649,7 +621,7 @@ impl GlintConfig {
         }
         self.control_tiles = tiles;
 
-        let mut pages = Vec::with_capacity(7);
+        let mut pages = Vec::with_capacity(6);
         for c in &self.page_choices {
             if !pages.iter().any(|x: &PageChoice| x.kind == c.kind) {
                 pages.push(*c);
@@ -658,11 +630,6 @@ impl GlintConfig {
         for def in PageChoice::default_list() {
             if !pages.iter().any(|x| x.kind == def.kind) {
                 pages.push(def);
-            }
-        }
-        for p in &mut pages {
-            if p.kind == PageKind::Music {
-                p.visible = self.music_page_enabled;
             }
         }
         if !pages.iter().any(|p| p.visible) {
@@ -721,7 +688,15 @@ impl GlintConfig {
     }
 
     fn parse_and_migrate(raw: &str, _tag: ()) -> (Self, bool) {
-        let json: serde_json::Value = serde_json::from_str(raw).unwrap_or_default();
+        let mut json: serde_json::Value = serde_json::from_str(raw).unwrap_or_default();
+        // Strip removed legacy "Music" page entries so existing config.json files load cleanly.
+        if let Some(obj) = json.as_object_mut() {
+            for key in ["page_choices", "page_sizes"] {
+                if let Some(arr) = obj.get_mut(key).and_then(|v| v.as_array_mut()) {
+                    arr.retain(|item| item.get("kind").and_then(|k| k.as_str()) != Some("Music"));
+                }
+            }
+        }
         let mut cfg: Self = serde_json::from_value(json.clone()).unwrap_or_default();
         // A missing legacy flag must not turn an explicitly saved capsule into a notch.
         if json.get("notch_mode").is_none() && json.get("compact_style").is_some() {
@@ -734,7 +709,6 @@ impl GlintConfig {
         let mut migrated = false;
         if cfg.config_version < 2 {
             cfg.config_version = 2;
-            cfg.music_page_enabled = false;
             cfg.expand_delay_ms = 0;
             cfg.collapse_delay_ms = 60;
             cfg.anim_duration_ms = 260;
@@ -761,7 +735,7 @@ impl GlintConfig {
             if cfg.page_sizes.is_empty() {
                 for (kind,w,h) in [(PageKind::Controls,800.0,300.0),(PageKind::Monitor,780.0,336.0),
                     (PageKind::Hub,780.0,316.0),(PageKind::Usage,760.0,290.0),(PageKind::Agents,760.0,290.0),
-                    (PageKind::Assistant,680.0,260.0),(PageKind::Music,560.0,224.0)] { cfg.set_page_size(kind,w,h); }
+                    (PageKind::Assistant,680.0,260.0)] { cfg.set_page_size(kind,w,h); }
             }
             if cfg.basic.hotkeys.is_empty() {
                 cfg.basic.hotkeys = vec![crate::HotkeyBinding {kind:crate::HotkeyKind::Expand,modifiers:1,key:0x47},
@@ -818,27 +792,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_config_disables_music_page_and_enables_expanded_refraction() {
+    fn default_config_enables_expanded_refraction() {
         let cfg = GlintConfig::default();
         assert_eq!(cfg.config_version, 4);
         assert_eq!(cfg.theme, ThemeKind::Dark);
         assert!(cfg.expanded_refraction);
         assert!(cfg.hover_to_expand);
         assert_eq!(cfg.expand_delay_ms, 0);
-        assert!(!cfg.music_page_enabled);
-        assert!(!cfg.ordered_visible_pages().contains(&PageKind::Music));
+        assert_eq!(cfg.ordered_visible_pages().len(), 6);
         assert_eq!(cfg.control_tiles.len(), 14);
     }
 
     #[test]
-    fn legacy_v0_config_migrates_music_off_and_zero_expand_delay() {
-        let legacy = r#"{"theme":"Dark","music_page_enabled":true,"collapsed_width_dip":304.0}"#;
+    fn legacy_v0_config_strips_removed_music_page_and_migrates_cleanly() {
+        let legacy = r#"{"theme":"Dark","music_page_enabled":true,"page_choices":[{"kind":"Controls","visible":true},{"kind":"Music","visible":true}],"page_sizes":[{"kind":"Music","width_dip":560.0,"height_dip":224.0}],"collapsed_width_dip":304.0}"#;
         let (cfg, migrated) = GlintConfig::parse_and_migrate(legacy, ());
         assert!(migrated);
         assert_eq!(cfg.config_version, 4);
-        assert!(!cfg.music_page_enabled);
         assert_eq!(cfg.expand_delay_ms, 0);
-        assert!(!cfg.ordered_visible_pages().contains(&PageKind::Music));
+        assert_eq!(cfg.ordered_visible_pages().len(), 6);
     }
     #[test] fn monitor_settings_migrate_without_resetting_existing_sizes_or_partial_compact_choices(){
         let legacy=r#"{"config_version":4,"compact_show_cpu":true,"compact_show_gpu":false,"compact_show_mem":false,"compact_show_net":true,"monitor_palette":"Forest","page_sizes":[{"kind":"Monitor","width_dip":700.0,"height_dip":240.0}]}"#;
@@ -852,17 +824,8 @@ mod tests {
     }
 
     #[test]
-    fn page_switches_keep_one_visible_and_music_in_sync() {
+    fn page_switches_keep_one_visible() {
         let mut cfg = GlintConfig::default();
-        assert!(cfg.set_page_visible(PageKind::Music, true));
-        assert!(cfg.ordered_visible_pages().contains(&PageKind::Music));
-        assert!(
-            cfg.page_choices
-                .iter()
-                .find(|p| p.kind == PageKind::Music)
-                .unwrap()
-                .visible
-        );
         for page in PageKind::ALL {
             if page != PageKind::Controls {
                 cfg.set_page_visible(page, false);

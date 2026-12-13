@@ -1,6 +1,5 @@
 use glint_core::{
-    GlintConfig, IslandState, PageKind, ThemeKind, UnconfiguredVoiceProvider, VoiceProvider,
-    VoiceState,
+    GlintConfig, IslandState, ThemeKind, UnconfiguredVoiceProvider, VoiceProvider, VoiceState,
 };
 
 #[test]
@@ -10,7 +9,6 @@ fn config_round_trips_on_disk() {
     let cfg = GlintConfig {
         theme: ThemeKind::Dark,
         expanded_refraction: false,
-        music_page_enabled: true,
         hover_to_expand: false,
         notch_mode: true,
         wave_color_hex: 0x5CE1E6,
@@ -22,7 +20,6 @@ fn config_round_trips_on_disk() {
     let loaded = GlintConfig::load_or_default(&path);
     assert_eq!(loaded.theme, ThemeKind::Dark);
     assert!(!loaded.expanded_refraction);
-    assert!(loaded.music_page_enabled);
     assert!(!loaded.hover_to_expand);
     assert!(loaded.notch_mode);
     assert_eq!(loaded.wave_color_hex, 0x5CE1E6);
@@ -68,19 +65,6 @@ fn assistant_voice_provider_slot_is_cleanly_reserved() {
     assert!(provider.provider_name().contains("deepseek-voice"));
     assert!(provider.start_listening().is_err());
     assert_eq!(provider.stop_listening().unwrap(), None);
-}
-
-#[test]
-fn music_page_remains_hidden_until_explicitly_enabled() {
-    let mut state = IslandState::new(ThemeKind::Glass, true, false);
-    assert_eq!(state.visible_pages().len(), 6);
-    state.switch_page(PageKind::Music, false);
-    assert_eq!(state.current_page, PageKind::Controls);
-
-    state.set_music_page_enabled(true);
-    assert_eq!(state.visible_pages().len(), 7);
-    state.switch_page(PageKind::Music, false);
-    assert_eq!(state.current_page, PageKind::Music);
 }
 
 #[test]

@@ -219,7 +219,7 @@ impl Panel {
         let mut host=WindowHost::create(IslandState::MAX_CANVAS_WIDTH,IslandState::MAX_CANVAS_HEIGHT,config.effective_top_margin())?;
         host.set_display(Some(display.id.clone()));
         let (w,h)=host.pixel_size();let mut renderer=RenderContext::new(host.hwnd(),w,h,host.render_dpi())?;
-        let mut state=IslandState::new(config.theme,config.expanded_refraction,config.music_page_enabled);
+        let mut state=IslandState::new(config.theme,config.expanded_refraction,false);
         state.switch_page(config.preferred_open_page(config.default_page()),false);
         apply_window_settings(&config,&mut host,&mut renderer,&mut state,0)?;
         let ui=UiViewState{process_sort:config.default_process_sort(),..Default::default()};
@@ -386,9 +386,7 @@ impl Panel {
             PlatformEvent::Quit=>app.running=false,
             PlatformEvent::MouseMove{x_dip,y_dip}=>{
                 self.ui.hovered_pt=Some((x_dip,y_dip));
-                if self.ui.music_seek_seconds.is_some(){let g=glint_ui::views::music::geometry(compute_layout(&self.state,0).body,&self.config);
-                    self.ui.music_seek_seconds=Some(((x_dip-g.seek.x)/g.seek.w).clamp(0.0,1.0) as f64*app.data.audio.media.duration_sec);self.dirty=true;}
-                else if self.ui.collapsed_drag.is_some(){if let Some((x,y))=self.host.pointer_screen(){
+                if self.ui.collapsed_drag.is_some(){if let Some((x,y))=self.host.pointer_screen(){
                     let pref=self.ui.collapsed_drag.as_mut().unwrap().pref_at(x,y);self.preview_collapsed_geometry(&pref);}}
                 else if let Some(resize)=self.ui.resizing_panel{if let Some((x,y))=self.host.pointer_screen(){let (w,h)=resize.size_at(x,y);self.state.set_page_size(resize.page,w,h,true);}self.dirty=true;}
                 else if self.ui.dragging_slider.is_some(){if let Some(act)=hit_test_drag(&self.state,&self.config,&mut self.ui,x_dip,y_dip){self.action(act,app);}}
@@ -460,7 +458,6 @@ impl Panel {
                     }
                     self.ui.pressed_action=Some(act);
                     if let UiAction::MediaSeek(seconds)=act{self.ui.music_seek_seconds=Some(seconds);let a=&app.data.audio;self.ui.music_seek_identity=Some((a.media.source_id.clone(),a.title.clone(),a.artist.clone()));}
-                    else if matches!(act,UiAction::None|UiAction::RippleOnly{..})&&self.state.expanded&&self.state.current_page==PageKind::Music&&compute_layout(&self.state,0).body.contains(x_dip,y_dip){self.ui.music_gesture_start=self.host.pointer_screen();}
                 }
             },
             PlatformEvent::LeftDoubleClick{x_dip,y_dip}=>{
@@ -485,7 +482,6 @@ impl Panel {
                 if pressed==Some(UiAction::BounceAgentOrb){self.ui.agent_dock.press(None);self.dirty=true;return;}
                 self.ui.music_seek_identity=None;
                 if let Some(seconds)=self.ui.music_seek_seconds.take(){self.action(UiAction::MediaSeek(seconds),app);}
-                else if let Some((sx,sy))=self.ui.music_gesture_start.take(){if let Some((x,y))=self.host.pointer_screen(){let act=glint_ui::views::music::drag_action((x-sx)/self.host.ui_scale(),(y-sy)/self.host.ui_scale(),&self.config);self.action(act,app);}}
                 else if self.finish_collapsed_drag(true,app) {}
                 else if finish_panel_resize(&mut self.state,&mut self.ui,&mut self.config,&app.config_path,true){app.reload=true;self.dirty=true;}
                 else if let Some(drag)=self.ui.dragging_slider.take(){
@@ -569,19 +565,16 @@ impl Panel {
             },
             PlatformEvent::RightClick{..}|PlatformEvent::TrayRightClick=>{
                 if self.ui.move_armed||self.ui.collapsed_drag.is_some(){self.finish_collapsed_drag(false,app);self.end_move_mode();self.host.release_pointer_capture();return;}
-                if let Some(action)=app.tray.show_context_menu(self.state.expanded,self.state.theme,self.state.expanded_refraction,self.state.music_page_enabled,self.state.demo_audio_active){match action {
+                if let Some(action)=app.tray.show_context_menu(self.state.expanded,self.state.theme,self.state.expanded_refraction,self.state.demo_audio_active){match action {
                     TrayAction::ToggleExpand=>{app.user_hidden=false;self.keyboard_open=!self.state.expanded;self.state.set_expanded(!self.state.expanded);},
                     TrayAction::SetTheme(t)=>{self.config.choose_builtin_theme(t);self.save(app);},
                     TrayAction::ToggleExpandedRefraction=>{self.config.expanded_refraction=!self.config.expanded_refraction;self.save(app);},
-                    TrayAction::ToggleMusicPage=>{self.config.sync_music_choice(!self.config.music_page_enabled);self.save(app);},
                     TrayAction::ToggleDemoWave=>self.state.demo_audio_active=!self.state.demo_audio_active,
                     TrayAction::OpenSettings=>app.open_settings(Some(self)),TrayAction::Quit=>app.running=false,
                 }self.dirty=true;}
             },
             PlatformEvent::TrayLeftClick=>{app.user_hidden=false;self.keyboard_open=!self.state.expanded;self.state.set_expanded(!self.state.expanded);self.dirty=true;},
-            PlatformEvent::MouseHorizontalWheel{delta_units}=>{if !self.ui.pointer_held&&self.state.expanded&&self.state.current_page==PageKind::Music {
-                if let Some(right)=self.ui.music_swipe.push(delta_units,Instant::now()) {self.action(glint_ui::views::music::gesture(if right{self.config.music.swipe_right}else{self.config.music.swipe_left}),app);}
-            }},
+            PlatformEvent::MouseHorizontalWheel{..}=>{},
             PlatformEvent::MouseWheel{delta_steps}=>{if self.ui.pointer_held||self.ui.move_armed{return;}
                 if self.config.wheel_action==2&&self.state.expanded{
                     if glint_ui::scroll_content(&self.state,&app.data,&self.config,&mut self.ui,delta_steps){self.dirty=true;}
@@ -874,14 +867,9 @@ impl Panel {
         let audio=&app.data.audio;
         let compact_visible=!self.state.expanded&&!self.ui.device_notice.active()&&self.config.compact_show_music;
         let scrolling=compact_visible&&self.state.animations_enabled&&glint_ui::compact_music_overflows(&app.data,&self.config);
-        let title_scrolling=if self.state.expanded&&self.state.current_page==PageKind::Music&&self.state.animations_enabled&&audio.has_session {
-            let g=glint_ui::views::music::geometry(compute_layout(&self.state,0).body,&self.config);
-            let width=|s:&str|s.chars().map(|c|g.title_size*if c.is_ascii(){0.56}else{1.0}).sum::<f32>();
-            width(&audio.title)+(if g.merge_title{width(&audio.artist)+g.title_size}else{0.0})>g.text.w
-        }else{false};
         let progressing=audio.has_session&&audio.playing&&audio.media.duration_sec>0.0&&
-            ((self.state.expanded&&self.state.current_page==PageKind::Music)||(!self.state.expanded&&self.state.line_mode&&self.config.music.indicator_progress));
-        if !self.hidden&&(scrolling||title_scrolling||progressing)&&now.duration_since(self.last_music_frame)>=Duration::from_millis(33){self.last_music_frame=now;self.dirty=true;}
+            (!self.state.expanded&&self.state.line_mode&&self.config.music.indicator_progress);
+        if !self.hidden&&(scrolling||progressing)&&now.duration_since(self.last_music_frame)>=Duration::from_millis(33){self.last_music_frame=now;self.dirty=true;}
         let startup=self.startup.tick(dt,self.state.animations_enabled,self.state.expanded,hidden,self.config.anim_duration_ms as f32/1000.0);
         self.renderer.set_visual_opacity(startup.opacity);
         let wave_was_visible=!hidden&&glint_ui::music_wave_visible(&self.state,&app.data,&self.config,&self.ui);
@@ -1150,13 +1138,10 @@ pub(super) fn run()->windows::core::Result<()> {
             &&(app.data.audio.playing||app.data.audio.sound_active);
         let audio_interval=if wave_visible{66}else{250};
         if now.duration_since(last_audio)>=Duration::from_millis(audio_interval){let dt=now.duration_since(last_audio).as_secs_f32();last_audio=now;
-            let music=panels.iter().find(|p|!p.hidden&&p.state.expanded&&p.state.current_page==PageKind::Music)
-                .or_else(||panels.iter().find(|p|!p.hidden&&p.display.primary)).map(|p|&p.config.music).unwrap_or(&app.source.music);
-            let need_lyrics=panels.iter().any(|p|!p.hidden&&((p.config.music_page_enabled&&p.config.music.show_lyrics)
-                ||(p.config.compact_show_music&&p.config.music_compact_text==2)));
+            let music=panels.iter().find(|p|!p.hidden&&p.display.primary).map(|p|&p.config.music).unwrap_or(&app.source.music);
+            let need_lyrics=panels.iter().any(|p|!p.hidden&&p.config.compact_show_music&&p.config.music_compact_text==2);
             app.audio.configure_music(music,need_lyrics);let audio=app.audio.sample(dt);
-            let timeline_visible=panels.iter().any(|p|!p.hidden&&((p.state.expanded&&p.state.current_page==PageKind::Music)
-                ||(p.state.line_mode&&p.config.music.indicator_progress)));
+            let timeline_visible=panels.iter().any(|p|!p.hidden&&p.state.line_mode&&p.config.music.indicator_progress);
             app.shared_dirty|=!app.data.audio.same_presentation(&audio)
                 ||timeline_visible&&app.data.audio.media.position_sec!=audio.media.position_sec;
             app.data.audio=audio;

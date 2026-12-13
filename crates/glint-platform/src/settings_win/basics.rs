@@ -374,7 +374,7 @@ where F:Fn(&mut f32,&mut Vec<HitZone>,&mut Vec<SliderHit>,&[GroupRow<'_>]),G:Fn(
                     let (width,height)=cfg.page_size_pref(pref.kind);let (minw,minh)=cfg.page_minimum(pref.kind);
                     let mon=ui.display_geometry();let maxw=((mon.work_width() as f32/mon.scale-24.0)/(cfg.panel_scale_pct as f32/100.0)).floor().min(1200.0).max(minw);
                     group(y,hits,sliders,&[numeric("宽度",width,minw,maxw,10.0,"DIP",Number::PageWidth(pref.kind)),numeric("高度",height,minh,400.0,10.0,"DIP",Number::PageHeight(pref.kind))]);
-                    if matches!(pref.kind,PageKind::Music|PageKind::Monitor|PageKind::Hub|PageKind::Usage) {
+                    if matches!(pref.kind,PageKind::Monitor|PageKind::Hub|PageKind::Usage) {
                         let sizes=[cfg.page_quick_size(pref.kind,0),cfg.page_quick_size(pref.kind,1),cfg.page_quick_size(pref.kind,2)];
                         let selected=sizes.iter().position(|s|*s==(width,height)).unwrap_or(usize::MAX);
                         group(y,hits,sliders,&[GroupRow::segments("快捷尺寸","",&[("紧凑",act(Action::QuickSize(pref.kind,0))),("标准",act(Action::QuickSize(pref.kind,1))),("宽敞",act(Action::QuickSize(pref.kind,2)))],selected)]);

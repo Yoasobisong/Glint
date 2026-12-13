@@ -711,7 +711,7 @@ fn showcase_snapshot() -> AppSnapshot {
 }
 
 fn build_state(cfg: &GlintConfig, data: &AppSnapshot, page: PageKind, expanded: bool) -> IslandState {
-    let mut state = IslandState::new(cfg.theme, cfg.expanded_refraction, cfg.music_page_enabled);
+    let mut state = IslandState::new(cfg.theme, cfg.expanded_refraction, false);
     state.hover_to_expand = cfg.hover_to_expand;
     state.set_visible_pages(&cfg.ordered_visible_pages());
     state.set_page_sizes(
@@ -833,7 +833,6 @@ fn main() {
 
     let mut cfg = GlintConfig::default();
     cfg.theme = ThemeKind::Glass;
-    cfg.music_page_enabled = true;
     cfg.music.show_lyrics = true;
     cfg.music.compact_cover = true;
     cfg.music.lyric_auto_width = true;
@@ -873,11 +872,7 @@ fn main() {
     let st_agents = build_state(&cfg, &data, PageKind::Agents, true);
     render_shot(&out_dir, "05-agents", &st_agents, &data, &cfg, &ui, [0.0; 4]);
 
-    // 6. Dedicated Music Page with Synced Lyrics
-    let st_music = build_state(&cfg, &data, PageKind::Music, true);
-    render_shot(&out_dir, "06-music", &st_music, &data, &cfg, &ui, [0.0; 4]);
-
-    // 7. Collapsed Dynamic Island (Synced Lyrics + Audio Wave + Clock + AI Rings + Floating Orbs)
+    // 6. Collapsed Dynamic Island (Synced Lyrics + Audio Wave + Clock + AI Rings + Floating Orbs)
     let mut cfg_col = cfg.clone();
     cfg_col.collapsed_width_dip = 480.0;
     if let Some(cp) = cfg_col.basic.collapsed.first_mut() {

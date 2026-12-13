@@ -56,20 +56,14 @@ where Section:Fn(&mut f32,&str),Group:Fn(&mut f32,&mut Vec<HitZone>,&mut Vec<Sli
         section(y,"Apple Music");group(y,hits,sliders,&[GroupRow::value("播放控制","使用系统媒体控制；专用完整控制尚未接入")]);
         section(y,"QQ 音乐");group(y,hits,sliders,&[GroupRow::value("播放控制","无需任何设置，自动读取播放器自己的媒体接口").help("支持曲目信息、播放/暂停、上一首、下一首、播放进度与播放器提供的当前歌词；退出后自动断开。")]);return;
     }
-    section(y,"通用");group(y,hits,sliders,&[GroupRow::toggle("显示独立音乐页","控制台音乐卡片不受此开关影响",cfg.music_page_enabled,SettingAction::ToggleMusicPage)]);
-    section(y,"音乐页尺寸");let (width,height)=cfg.page_size_pref(PageKind::Music);let (minw,minh)=cfg.page_minimum(PageKind::Music);
-    group(y,hits,sliders,&[basics::numeric("宽度",width,minw,1200.0,10.0,"DIP",basics::Number::PageWidth(PageKind::Music)),basics::numeric("高度",height,minh,400.0,10.0,"DIP",basics::Number::PageHeight(PageKind::Music))]);*y-=28.0;
-    let selected=(0..3).find(|i|cfg.page_quick_size(PageKind::Music,*i)==(width,height)).unwrap_or(usize::MAX);
-    group(y,hits,sliders,&[GroupRow::segments("快捷尺寸","",&[("紧凑",SettingAction::Basic(basics::Action::QuickSize(PageKind::Music,0))),("标准",SettingAction::Basic(basics::Action::QuickSize(PageKind::Music,1))),("宽敞",SettingAction::Basic(basics::Action::QuickSize(PageKind::Music,2)))],selected)]);
     render_compact(cfg,ui,y,hits,sliders,&section,&group);
-    section(y,"展开时");let layout=label(Choice::Layout,cfg,ui);
-    let mut expanded=vec![toggle("显示封面",cfg.music_show_cover,Flag::ExpandedCover),toggle("显示歌词",cfg.music.show_lyrics,Flag::Lyrics),
+    section(y,"歌词");
+    group(y,hits,sliders,&[
         GroupRow::colors("当前歌词颜色","",colors::ColorSource::Target(basics::ColorTarget::MusicLyric)).disclosure(SettingAction::Basic(basics::Action::UndoColor(basics::ColorTarget::MusicLyric))),
         toggle("歌词颜色跟随封面",cfg.music.lyric_cover_color,Flag::LyricCoverColor),
-        GroupRow::slider("歌词偏移","正值更晚出现，负值更早；收起和展开共用",cfg.lyrics_offset_ms as f32,-2000.0,2000.0,50.0,"毫秒",SliderId::MusicOffset)];
-    if cfg.music_show_cover||cfg.music.show_lyrics{expanded.push(choice("页面布局",&layout,Choice::Layout));}
-    group(y,hits,sliders,&expanded);
-    section(y,"歌词来源");group(y,hits,sliders,&[GroupRow::value("自动歌词","网易云按当前歌名、歌手和时长自动获取同步歌词；QQ 使用播放器接口"),GroupRow::button("本地 LRC 歌词目录",if cfg.music.lyrics_directory.is_empty(){"可选；无需设置即可自动获取网易云歌词"}else{&cfg.music.lyrics_directory},"选择目录…",action(Action::LyricsFolder),false).help("本地歌词优先：读取“歌手 - 歌名.lrc”或“歌名.lrc”；没有本地歌词时自动查询当前歌曲，不需要打开独立音乐页。"),GroupRow::button("清除本地歌词目录","","清除",action(Action::ClearLyricsFolder),false)]);
+        GroupRow::slider("歌词偏移","正值更晚出现，负值更早",cfg.lyrics_offset_ms as f32,-2000.0,2000.0,50.0,"毫秒",SliderId::MusicOffset),
+    ]);
+    section(y,"歌词来源");group(y,hits,sliders,&[GroupRow::value("自动歌词","网易云按当前歌名、歌手和时长自动获取同步歌词；QQ 使用播放器接口"),GroupRow::button("本地 LRC 歌词目录",if cfg.music.lyrics_directory.is_empty(){"可选；无需设置即可自动获取网易云歌词"}else{&cfg.music.lyrics_directory},"选择目录…",action(Action::LyricsFolder),false).help("本地歌词优先：读取“歌手 - 歌名.lrc”或“歌名.lrc”；没有本地歌词时自动查询当前歌曲。"),GroupRow::button("清除本地歌词目录","","清除",action(Action::ClearLyricsFolder),false)]);
 }
 pub(super) fn render_compact<Section,Group>(cfg:&GlintConfig,ui:&basics::UiState,y:&mut f32,hits:&mut Vec<HitZone>,sliders:&mut Vec<SliderHit>,section:Section,group:Group)
 where Section:Fn(&mut f32,&str),Group:Fn(&mut f32,&mut Vec<HitZone>,&mut Vec<SliderHit>,&[GroupRow<'_>]) {

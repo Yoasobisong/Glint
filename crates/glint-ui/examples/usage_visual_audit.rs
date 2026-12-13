@@ -273,7 +273,7 @@ fn dump_island_at(name: &str, cfg: &GlintConfig, data: &AppSnapshot, ui: &UiView
             height_dip: h_dip,
         });
     }
-    let mut state = IslandState::new(cfg.theme, cfg.expanded_refraction, cfg.music_page_enabled);
+    let mut state = IslandState::new(cfg.theme, cfg.expanded_refraction, false);
     state.set_visible_pages(&cfg.ordered_visible_pages());
     state.set_page_sizes(
         &cfg.page_sizes
@@ -560,7 +560,7 @@ fn main() {
     }];
     data_compact.usage.providers_v2.push(dsh_snap);
     {
-        let mut st = IslandState::new(cfg_compact.theme, cfg_compact.expanded_refraction, cfg_compact.music_page_enabled);
+        let mut st = IslandState::new(cfg_compact.theme, cfg_compact.expanded_refraction, false);
         st.set_visible_pages(&cfg_compact.ordered_visible_pages());
         st.set_compact_width(compact_width_hint(&data_compact, &cfg_compact));
         st.set_edge_frame(cfg_compact.collapsed_pref().edge, 1920.0, 1080.0);

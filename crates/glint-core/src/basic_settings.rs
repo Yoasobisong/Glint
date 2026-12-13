@@ -360,7 +360,6 @@ impl GlintConfig {
         match page {
             PageKind::Controls=>(800.0,300.0),
             PageKind::Monitor|PageKind::Hub=>match quick {0=>(480.0,160.0),2=>(860.0,320.0),_=>(620.0,220.0)},
-            PageKind::Music=>match quick {0=>(440.0,140.0),2=>(760.0,300.0),_=>(440.0,200.0)},
             PageKind::Agents=>(760.0,340.0),PageKind::Assistant=>(560.0,280.0),
             PageKind::Usage=>{
                 let n=self.configured_usage_apps();

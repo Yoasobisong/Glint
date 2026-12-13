@@ -388,7 +388,7 @@ mod tests {
     #[test]
     fn collapsed_lyrics_do_not_depend_on_the_separate_music_page() {
         let mut cfg=crate::GlintConfig::default();cfg.compact_show_music=true;cfg.music_compact_text=2;
-        cfg.music_page_enabled=false;cfg.music.show_lyrics=false;cfg.music.track_notice=false;cfg.lyrics_offset_ms=0;
+        cfg.music.show_lyrics=false;cfg.music.track_notice=false;cfg.lyrics_offset_ms=0;
         let mut audio=crate::AudioSnapshot{has_session:true,playing:true,title:"Song".into(),..Default::default()};
         audio.media=MediaState{source_id:"cloudmusic.exe".into(),position_sec:20.0,duration_sec:200.0,
             lyrics:parse_lrc("[00:10.00]前一行\n[00:20.00]当前歌词\n[00:30.00]下一行"),..Default::default()};

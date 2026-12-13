@@ -6,9 +6,7 @@ use crate::physics::{
 };
 use crate::theme::ThemeKind;
 
-/// The 7 Glint modules matching user spec:
-/// 6 enabled by default (Controls, Monitor, Hub, Usage, Agents, Assistant)
-/// + 1 retained & disabled by default (Music).
+/// The 6 Glint modules: Controls, Monitor, Hub, Usage, Agents, Assistant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PageKind {
     Controls,
@@ -17,7 +15,6 @@ pub enum PageKind {
     Usage,
     Agents,
     Assistant,
-    Music,
 }
 
 impl PageKind {
@@ -30,22 +27,10 @@ impl PageKind {
         PageKind::Assistant,
     ];
 
-    pub const ALL: [PageKind; 7] = [
-        PageKind::Controls,
-        PageKind::Monitor,
-        PageKind::Hub,
-        PageKind::Usage,
-        PageKind::Agents,
-        PageKind::Assistant,
-        PageKind::Music,
-    ];
+    pub const ALL: [PageKind; 6] = Self::DEFAULT_VISIBLE;
 
-    pub fn visible_pages(music_enabled: bool) -> &'static [PageKind] {
-        if music_enabled {
-            &Self::ALL
-        } else {
-            &Self::DEFAULT_VISIBLE
-        }
+    pub fn visible_pages(_unused: bool) -> &'static [PageKind] {
+        &Self::DEFAULT_VISIBLE
     }
 
     pub fn label(self) -> &'static str {
@@ -56,7 +41,6 @@ impl PageKind {
             PageKind::Usage => "用量",
             PageKind::Agents => "Agent",
             PageKind::Assistant => "小助手",
-            PageKind::Music => "音乐",
         }
     }
 
@@ -66,7 +50,6 @@ impl PageKind {
             PageKind::Monitor => "显示系统监控",
             PageKind::Hub => "显示剪贴板与文件中转",
             PageKind::Usage => "显示 AI 用量",
-            PageKind::Music => "显示音乐",
             PageKind::Agents => "显示 Agent",
             PageKind::Assistant => "显示小助手",
         }
@@ -81,14 +64,13 @@ impl PageKind {
             PageKind::Usage => (520.0, 200.0),
             PageKind::Agents => (760.0, 340.0),
             PageKind::Assistant => (560.0, 280.0),
-            PageKind::Music => (440.0, 200.0),
         }
     }
 
     pub fn fit_expanded_size(self, width: f32, height: f32) -> (f32, f32) {
         let (min_w, min_h) = match self {
             PageKind::Controls => (780.0, 290.0),
-            PageKind::Monitor | PageKind::Hub | PageKind::Usage | PageKind::Music => (440.0, 140.0),
+            PageKind::Monitor | PageKind::Hub | PageKind::Usage => (440.0, 140.0),
             PageKind::Agents => (440.0, 260.0),
             PageKind::Assistant => (440.0, 220.0),
         };
@@ -148,7 +130,6 @@ pub struct IslandState {
     pub theme: ThemeKind,
     pub expanded: bool,
     pub hovered: bool,
-    pub music_page_enabled: bool,
     visible_pages_vec: Vec<PageKind>,
     page_sizes: Vec<(PageKind, f32, f32)>,
     pub edge: crate::ScreenEdge,
@@ -238,13 +219,12 @@ impl IslandState {
     pub const MAX_CANVAS_WIDTH: f32 = 1040.0;
     pub const MAX_CANVAS_HEIGHT: f32 = 440.0;
 
-    pub fn new(theme: ThemeKind, expanded_refraction: bool, music_page_enabled: bool) -> Self {
-        let visible_pages_vec = PageKind::visible_pages(music_page_enabled).to_vec();
+    pub fn new(theme: ThemeKind, expanded_refraction: bool, _legacy_music: bool) -> Self {
+        let visible_pages_vec = PageKind::DEFAULT_VISIBLE.to_vec();
         Self {
             theme,
             expanded: false,
             hovered: false,
-            music_page_enabled,
             visible_pages_vec,
             page_sizes: Vec::new(),
             edge:crate::ScreenEdge::Top,
@@ -364,7 +344,7 @@ impl IslandState {
     }
 
     pub fn set_visible_pages(&mut self, pages: &[PageKind]) {
-        let mut next: Vec<PageKind> = Vec::with_capacity(7);
+        let mut next: Vec<PageKind> = Vec::with_capacity(6);
         for &p in pages {
             if !next.contains(&p) {
                 next.push(p);
@@ -373,7 +353,6 @@ impl IslandState {
         if next.is_empty() {
             next.push(PageKind::Controls);
         }
-        self.music_page_enabled = next.contains(&PageKind::Music);
         self.visible_pages_vec = next;
         if !self.visible_pages_vec.contains(&self.current_page) {
             let first = self.visible_pages_vec[0];
@@ -385,37 +364,6 @@ impl IslandState {
         self.capsule_from = idx;
         self.capsule_to = idx;
         self.capsule_elapsed = self.capsule_duration;
-    }
-
-    pub fn set_music_page_enabled(&mut self, enabled: bool) {
-        if self.music_page_enabled == enabled {
-            return;
-        }
-        self.music_page_enabled = enabled;
-        if enabled {
-            if !self.visible_pages_vec.contains(&PageKind::Music) {
-                let pos = self
-                    .visible_pages_vec
-                    .iter()
-                    .position(|&p| p == PageKind::Agents)
-                    .unwrap_or(self.visible_pages_vec.len());
-                self.visible_pages_vec.insert(pos, PageKind::Music);
-            }
-        } else {
-            self.visible_pages_vec.retain(|&p| p != PageKind::Music);
-            if self.visible_pages_vec.is_empty() {
-                self.visible_pages_vec.push(PageKind::Controls);
-            }
-        }
-        if !enabled && self.current_page == PageKind::Music {
-            let fallback = self.visible_pages_vec[0];
-            self.switch_page(fallback, false);
-        } else {
-            let idx = self.visible_index(self.current_page) as f32;
-            self.capsule_from = idx;
-            self.capsule_to = idx;
-            self.capsule_elapsed = self.capsule_duration;
-        }
     }
 
     /// Fits the D3D11/DirectComposition canvas tightly to the actual pages + collapsed bar + orb
@@ -1096,10 +1044,9 @@ mod tests {
     }
 
     #[test]
-    fn default_visible_pages_are_six_and_exclude_music() {
+    fn default_visible_pages_are_six() {
         let state = IslandState::new(ThemeKind::Glass, true, false);
         assert_eq!(state.visible_pages(), &PageKind::DEFAULT_VISIBLE);
-        assert!(!state.visible_pages().contains(&PageKind::Music));
         assert_eq!(state.current_page, PageKind::Controls);
     }
 
@@ -1116,17 +1063,6 @@ mod tests {
             state.metrics().width_dip > 420.0,
             "QuarticEase Out must jump open significantly on frame 1"
         );
-    }
-
-    #[test]
-    fn enabling_and_disabling_music_page_falls_back_safely() {
-        let mut state = IslandState::new(ThemeKind::Glass, true, false);
-        state.set_music_page_enabled(true);
-        assert!(state.visible_pages().contains(&PageKind::Music));
-        state.switch_page(PageKind::Music, false);
-        assert_eq!(state.current_page, PageKind::Music);
-        state.set_music_page_enabled(false);
-        assert_eq!(state.current_page, PageKind::Controls);
     }
 
     #[test]

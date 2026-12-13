@@ -17,7 +17,6 @@ const CMD_THEME_DARK: u32 = 1010;
 const CMD_THEME_LIGHT: u32 = 1011;
 const CMD_THEME_GLASS: u32 = 1012;
 const CMD_TOGGLE_EXPANDED_REFRACTION: u32 = 1020;
-const CMD_TOGGLE_MUSIC_PAGE: u32 = 1021;
 const CMD_TOGGLE_DEMO_WAVE: u32 = 1022;
 const CMD_OPEN_SETTINGS: u32 = 1030;
 const CMD_QUIT: u32 = 1099;
@@ -27,7 +26,6 @@ pub enum TrayAction {
     ToggleExpand,
     SetTheme(ThemeKind),
     ToggleExpandedRefraction,
-    ToggleMusicPage,
     ToggleDemoWave,
     OpenSettings,
     Quit,
@@ -93,7 +91,6 @@ impl TrayIcon {
         expanded: bool,
         theme: ThemeKind,
         expanded_refraction: bool,
-        music_page_enabled: bool,
         demo_wave: bool,
     ) -> Option<TrayAction> {
         unsafe {
@@ -121,11 +118,6 @@ impl TrayIcon {
                 CMD_TOGGLE_EXPANDED_REFRACTION,
                 "展开态 GPU 实时折射",
                 expanded_refraction,
-            );
-            append(
-                CMD_TOGGLE_MUSIC_PAGE,
-                "显示「音乐」页面（默认关闭）",
-                music_page_enabled,
             );
             append(
                 CMD_TOGGLE_DEMO_WAVE,
@@ -156,7 +148,6 @@ impl TrayIcon {
                 CMD_THEME_LIGHT => Some(TrayAction::SetTheme(ThemeKind::Light)),
                 CMD_THEME_GLASS => Some(TrayAction::SetTheme(ThemeKind::Glass)),
                 CMD_TOGGLE_EXPANDED_REFRACTION => Some(TrayAction::ToggleExpandedRefraction),
-                CMD_TOGGLE_MUSIC_PAGE => Some(TrayAction::ToggleMusicPage),
                 CMD_TOGGLE_DEMO_WAVE => Some(TrayAction::ToggleDemoWave),
                 CMD_OPEN_SETTINGS => Some(TrayAction::OpenSettings),
                 CMD_QUIT => Some(TrayAction::Quit),

@@ -267,7 +267,17 @@ pub(crate) fn draw(painter:&mut glint_render::UiPainter<'_>,r:crate::RectDip,sta
             let primary=pal.text_primary.with_alpha(alpha);let track=pal.ring_track.with_alpha(pal.ring_track.a*alpha);
             let text_style=TextStyle::Sized{dip:11.5,semibold:false,align:TextAlign::Left};
             match slot.item {
-                Item::MusicCover=>crate::views::music::draw_cover(painter,crate::RectDip::new(0.0,2.0,20.0,20.0),&data.audio,pal,alpha,4.0),
+                Item::MusicCover => {
+                    let a = &data.audio;
+                    if let Some(bgra) = a.cover_bgra.as_deref().filter(|b| {
+                        a.cover_w > 0 && a.cover_h > 0 && b.len() >= a.cover_w as usize * a.cover_h as usize * 4
+                    }) {
+                        painter.draw_bgra_bitmap(0.0, 2.0, 20.0, 20.0, 4.0, a.cover_w, a.cover_h, bgra, alpha);
+                    } else {
+                        painter.fill_round_rect(0.0, 2.0, 20.0, 20.0, 4.0, pal.cover_placeholder.with_alpha(pal.cover_placeholder.a * alpha));
+                        painter.draw_icon(IconKind::MusicNote, 5.6, 7.6, 8.8, pal.text_muted.with_alpha(alpha));
+                    }
+                },
                 Item::Music=>{let text=music_title(data,cfg).unwrap_or("");let width=painter.measure_text_width(text,text_style);
                     // Same 24 DIP/s back-and-forth marquee as the original, only on overflow.
                     let travel=(width-slot.width).max(0.0);let t=data.audio.media.display_age().max(0.0);

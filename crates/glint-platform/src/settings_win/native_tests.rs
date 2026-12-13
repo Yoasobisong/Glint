@@ -82,7 +82,6 @@ fn check_native_settings() {
         for locale in ["zh-CN", "en-US"] {
             let cfg = GlintConfig {
                 language: locale.into(),
-                music_page_enabled: false,
                 compact_show_music: true,
                 music_compact_text: 2,
                 ..Default::default()

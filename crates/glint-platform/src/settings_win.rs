@@ -327,7 +327,6 @@ enum SettingAction {
     ToggleCompactAutoWidth,
     SetTopMargin(u32),
     ToggleCompactSeconds,
-    ToggleMusicPage,
     SetOpenPage(u8),
     SetWheelAction(u8),
     TogglePage(PageKind),
@@ -2460,7 +2459,6 @@ fn choice_items(id: ChoiceId, cfg: &GlintConfig) -> Vec<(String, SettingAction)>
                     PageKind::Usage,
                     PageKind::Agents,
                     PageKind::Assistant,
-                    PageKind::Music,
                 ]
                 .iter()
                 .position(|p| *p == page)
@@ -2912,11 +2910,6 @@ fn apply_setting_action(st: &mut SettingsState, act: SettingAction) -> bool {
         SettingAction::ToggleCompactSeconds => {
             st.config.compact_clock_seconds = !st.config.compact_clock_seconds
         }
-        SettingAction::ToggleMusicPage => {
-            return st
-                .config
-                .set_page_visible(PageKind::Music, !st.config.music_page_enabled);
-        }
         SettingAction::TogglePage(page) => {
             let visible = st.config.page_is_visible(page);
             return st.config.set_page_visible(page, !visible);
@@ -3103,7 +3096,6 @@ fn reset_page_config(cfg: &mut GlintConfig, page: usize) {
         2 => {
             cfg.page_choices = d.page_choices;
             cfg.page_sizes.clear();
-            cfg.sync_music_choice(false);
             cfg.open_page_mode = d.open_page_mode;
             cfg.default_page_idx = d.default_page_idx;
             cfg.lock_size = d.lock_size;
@@ -3170,7 +3162,6 @@ fn reset_page_config(cfg: &mut GlintConfig, page: usize) {
             }
         }
         13 => {
-            let (w,h)=d.page_size_pref(PageKind::Music);cfg.set_page_size(PageKind::Music,w,h);
             cfg.music.compact_cover=d.music.compact_cover;cfg.music.lyric_auto_width=d.music.lyric_auto_width;
             cfg.music.title_auto_width=d.music.title_auto_width;cfg.music.track_notice=d.music.track_notice;
             cfg.music.show_lyrics=d.music.show_lyrics;cfg.music.centered=d.music.centered;
@@ -3672,14 +3663,12 @@ mod tests {
     }
 
     #[test]
-    fn expanded_reset_clears_custom_sizes_and_hides_music_again() {
+    fn expanded_reset_clears_custom_sizes() {
         let mut cfg = GlintConfig::default();
         cfg.set_page_size(PageKind::Controls, 820.0, 340.0);
-        cfg.music_page_enabled = true;
         cfg.lock_size = true;
         reset_page_config(&mut cfg, 2);
         assert!(cfg.page_sizes.is_empty());
-        assert!(!cfg.music_page_enabled);
         assert_eq!(cfg.lock_size, GlintConfig::default().lock_size);
     }
 

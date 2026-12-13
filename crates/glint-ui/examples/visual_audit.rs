@@ -394,7 +394,7 @@ fn preview_state(
     page: PageKind,
     expanded: bool,
 ) -> IslandState {
-    let mut state = IslandState::new(cfg.theme, cfg.expanded_refraction, cfg.music_page_enabled);
+    let mut state = IslandState::new(cfg.theme, cfg.expanded_refraction, false);
     state.hover_to_expand = cfg.hover_to_expand;
     state.set_visible_pages(&cfg.ordered_visible_pages());
     state.set_page_sizes(
@@ -1812,7 +1812,7 @@ fn audit_reference_polish(config:&GlintConfig,data:&AppSnapshot) {
     let mut cfg=config.clone();cfg.select_compact_style(CompactStyle::Capsule);cfg.compact_auto_width=true;cfg.agent_show_orbs=false;cfg.compact_show_transfer=false;
     for part in [CompactPart::Music,CompactPart::Rings,CompactPart::Monitor,CompactPart::Devices,CompactPart::Clock]{cfg.set_compact_part(part,true);}
     let mut readings=vec![];for item in [Item::Cpu,Item::Gpu,Item::Memory,Item::Download]{let mut r=Reading::new(item);r.visible=true;r.show_value=item==Item::Download;readings.push(r);}cfg.set_compact_monitor_readings(readings);
-    cfg.music_page_enabled=false;cfg.music_compact_text=2;cfg.music_pause_hide=0;cfg.music.track_notice=false;cfg.music.lyric_auto_width=false;cfg.device_show_figures=false;cfg.lyrics_offset_ms=0;cfg.audio_wave_enabled=false;
+    cfg.music_compact_text=2;cfg.music_pause_hide=0;cfg.music.track_notice=false;cfg.music.lyric_auto_width=false;cfg.device_show_figures=false;cfg.lyrics_offset_ms=0;cfg.audio_wave_enabled=false;
     cfg.basic.clock_style=glint_core::ClockStyle::Neon;cfg.compact_clock_seconds=true;
     cfg.basic.clock_color_mode=glint_core::basic_settings::ClockColorMode::Gradient;
     cfg.basic.clock_gradient=vec![0xF3AF9B,0xC99BF8];
@@ -1861,24 +1861,14 @@ fn audit_compact_music(config:&GlintConfig,data:&AppSnapshot) {
         can_play_pause:true,can_prev:true,can_next:true,can_seek:true,can_repeat:true,can_shuffle:true,
         lyrics:glint_core::music::parse_lrc("[00:20.00]这是前一行歌词\n[00:40.00]当前歌词与原版一样紧凑\n[00:50.00]这是下一行歌词"),
         track_age_sec:10.0,..Default::default()};
-    let mut cfg=config.clone();cfg.sync_music_choice(true);cfg.compact_show_transfer=false;cfg.agent_show_orbs=false;
+    let mut cfg=config.clone();cfg.compact_show_transfer=false;cfg.agent_show_orbs=false;
     cfg.set_compact_part(glint_core::CompactPart::Monitor,true);cfg.set_compact_part(glint_core::CompactPart::Clock,true);
     cfg.set_compact_part(glint_core::CompactPart::Devices,true);
     for (theme,language,dpi,tag) in [(ThemeKind::Dark,"zh-CN",96,"dark-cn"),(ThemeKind::Light,"en-US",115,"light-en-120")] {
         cfg.choose_builtin_theme(theme);cfg.language=language.into();cfg.music_compact_text=0;cfg.compact_show_music=false;
         let state=preview_state(&cfg,&data,PageKind::Monitor,false);dump_dpi(&format!("compact_monitor_{tag}"),&state,&data,&cfg,&UiViewState::default(),dpi);
         cfg.select_compact_style(glint_core::CompactStyle::Capsule);cfg.compact_show_music=true;cfg.music_compact_text=2;
-        let state=preview_state(&cfg,&data,PageKind::Music,false);dump_dpi(&format!("compact_music_{tag}"),&state,&data,&cfg,&UiViewState::default(),dpi);
-        cfg.music_show_cover=true;cfg.music_layout_split=true;
-        let state=preview_state(&cfg,&data,PageKind::Music,true);dump_dpi(&format!("music_columns_{tag}"),&state,&data,&cfg,&UiViewState::default(),dpi);
-        cfg.music_layout_split=false;let state=preview_state(&cfg,&data,PageKind::Music,true);dump_dpi(&format!("music_stacked_{tag}"),&state,&data,&cfg,&UiViewState::default(),dpi);
-        let mut minimum=cfg.clone();minimum.set_page_size(PageKind::Music,440.0,140.0);
-        let state=preview_state(&minimum,&data,PageKind::Music,true);dump_dpi(&format!("music_minimum_{tag}"),&state,&data,&minimum,&UiViewState::default(),dpi);
-        let mut spacious=cfg.clone();spacious.set_page_size(PageKind::Music,760.0,300.0);spacious.music_layout_split=true;
-        let state=preview_state(&spacious,&data,PageKind::Music,true);dump_dpi(&format!("music_spacious_{tag}"),&state,&data,&spacious,&UiViewState::default(),dpi);
-        cfg.music_show_cover=false;cfg.music_layout_split=false;cfg.music.centered=true;
-        let state=preview_state(&cfg,&data,PageKind::Music,true);dump_dpi(&format!("music_centered_{tag}"),&state,&data,&cfg,&UiViewState::default(),dpi);
-        cfg.music_show_cover=true;cfg.music_layout_split=true;
+        let state=preview_state(&cfg,&data,PageKind::Controls,false);dump_dpi(&format!("compact_music_{tag}"),&state,&data,&cfg,&UiViewState::default(),dpi);
         for tab in [13,16,17,12] {
             let end=dump_settings_options(&format!("settings_{tab}_top_{tag}"),&cfg,&data,tab,0.0,dpi,960.0,780.0,&SettingsPreviewOptions::default());
             dump_settings_options(&format!("settings_{tab}_end_{tag}"),&cfg,&data,tab,end,dpi,960.0,780.0,&SettingsPreviewOptions::default());
@@ -1887,9 +1877,9 @@ fn audit_compact_music(config:&GlintConfig,data:&AppSnapshot) {
     }
     cfg.music_compact_text=1;cfg.compact_auto_width=false;cfg.collapsed_width_dip=200.0;
     cfg.set_compact_part(glint_core::CompactPart::Music,true);
-    let state=preview_state(&cfg,&data,PageKind::Music,false);dump("compact_narrow_whole_items",&state,&data,&cfg,&UiViewState::default());
+    let state=preview_state(&cfg,&data,PageKind::Controls,false);dump("compact_narrow_whole_items",&state,&data,&cfg,&UiViewState::default());
     data.audio.playing=false;cfg.music_pause_hide=1;cfg.compact_auto_width=true;
-    let state=preview_state(&cfg,&data,PageKind::Music,false);dump("compact_paused_cover_only",&state,&data,&cfg,&UiViewState::default());
+    let state=preview_state(&cfg,&data,PageKind::Controls,false);dump("compact_paused_cover_only",&state,&data,&cfg,&UiViewState::default());
     cfg.compact_auto_width=true;cfg.music_pause_hide=0;cfg.compact_show_music=false;cfg.compact_show_quota=false;cfg.compact_show_clock=false;cfg.compact_show_battery=false;
     for edge in [glint_core::ScreenEdge::Top,glint_core::ScreenEdge::Bottom,glint_core::ScreenEdge::Left,glint_core::ScreenEdge::Right] {
         cfg.save_active_collapsed();let pref=cfg.basic.collapsed.iter_mut().find(|p|p.style==cfg.compact_style).unwrap();pref.edge=edge;
@@ -1939,7 +1929,7 @@ fn audit_compact_devices(config:&GlintConfig,data:&AppSnapshot) {
         let state=preview_state(&cfg,&data,PageKind::Monitor,false);dump(&format!("devices_edge_{edge:?}"),&state,&data,&cfg,&UiViewState::default());
     }
     cfg.save_active_collapsed();cfg.basic.collapsed.iter_mut().find(|p|p.style==cfg.compact_style).unwrap().edge=glint_core::ScreenEdge::Top;
-    cfg.set_compact_part(glint_core::CompactPart::Music,true);cfg.music_compact_text=2;cfg.music.track_notice=false;cfg.music_page_enabled=false;cfg.lyrics_offset_ms=0;
+    cfg.set_compact_part(glint_core::CompactPart::Music,true);cfg.music_compact_text=2;cfg.music.track_notice=false;cfg.lyrics_offset_ms=0;
     data.audio=glint_core::AudioSnapshot{has_session:true,playing:true,title:"晴天".into(),artist:"周杰伦".into(),source_app:"网易云音乐".into(),
         media:glint_core::music::MediaState{source_id:"cloudmusic.exe".into(),position_sec:20.0,duration_sec:269.0,track_age_sec:20.0,
             lyrics:glint_core::music::parse_lrc("[00:10.00]故事的小黄花\n[00:20.00]从出生那年就飘着\n[00:30.00]童年的荡秋千"),..Default::default()},..Default::default()};
